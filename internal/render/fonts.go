@@ -11,13 +11,14 @@ import (
 )
 
 const (
-	defaultFamily   = "doc"
-	boldFamily      = "doc-b"
-	italicFamily    = "doc-i"
-	headingFamily   = "doc-h"
-	fallbackFamily  = "doc-fb"
-	symbolFamily    = "doc-sym"
-	embFamilyPrefix = "emb-"
+	defaultFamily      = "doc"
+	boldFamily         = "doc-b"
+	italicFamily       = "doc-i"
+	headingFamily      = "doc-h"
+	fallbackFamily     = "doc-fb"
+	fallbackBoldFamily = "doc-fb-b"
+	symbolFamily       = "doc-sym"
+	embFamilyPrefix    = "emb-"
 )
 
 func (r *renderer) registerFonts() error {
@@ -156,6 +157,8 @@ func (r *renderer) resolveNamed(p docx.RunProps) string {
 	key := namedFontKey{name, p.Bold, p.Italic}
 	if r.namedFonts == nil {
 		r.namedFonts = make(map[namedFontKey]string)
+	}
+	if r.namedCoverage == nil {
 		r.namedCoverage = make(map[string]*sfnt.Font)
 	}
 	if family, ok := r.namedFonts[key]; ok {
@@ -212,7 +215,7 @@ func (r *renderer) registerEmbeddedFonts() {
 		idx++
 		if ef.Regular != nil {
 			if err := r.pdf.AddTTFFontData(regular, ef.Regular); err == nil {
-				r.fonts[regular] = true
+				r.rememberEmbeddedFont(regular, ef.Regular)
 				fam.regular = regular
 			} else {
 				log(fmt.Sprintf("font: embedded %s regular load: %v", name, err))
@@ -220,7 +223,7 @@ func (r *renderer) registerEmbeddedFonts() {
 		}
 		if ef.Bold != nil {
 			if err := r.pdf.AddTTFFontData(bold, ef.Bold); err == nil {
-				r.fonts[bold] = true
+				r.rememberEmbeddedFont(bold, ef.Bold)
 				fam.bold = bold
 			} else {
 				log(fmt.Sprintf("font: embedded %s bold load: %v", name, err))
@@ -228,7 +231,7 @@ func (r *renderer) registerEmbeddedFonts() {
 		}
 		if ef.Italic != nil {
 			if err := r.pdf.AddTTFFontData(italic, ef.Italic); err == nil {
-				r.fonts[italic] = true
+				r.rememberEmbeddedFont(italic, ef.Italic)
 				fam.italic = italic
 			} else {
 				log(fmt.Sprintf("font: embedded %s italic load: %v", name, err))
@@ -236,7 +239,7 @@ func (r *renderer) registerEmbeddedFonts() {
 		}
 		if ef.BoldItalic != nil {
 			if err := r.pdf.AddTTFFontData(boldItalic, ef.BoldItalic); err == nil {
-				r.fonts[boldItalic] = true
+				r.rememberEmbeddedFont(boldItalic, ef.BoldItalic)
 				fam.boldItalic = boldItalic
 			} else {
 				log(fmt.Sprintf("font: embedded %s bold-italic load: %v", name, err))
@@ -247,6 +250,18 @@ func (r *renderer) registerEmbeddedFonts() {
 		}
 		r.embeddedFamilies[name] = fam
 		r.embeddedFamilies[strings.ToLower(name)] = fam
+	}
+}
+
+// Embedded subsets can provide the document's original CJK glyphs. Keep
+// those glyphs ahead of the fallback, and use the fallback for gaps only.
+func (r *renderer) rememberEmbeddedFont(family string, data []byte) {
+	r.fonts[family] = true
+	if face, err := sfnt.Parse(data); err == nil {
+		if r.namedCoverage == nil {
+			r.namedCoverage = make(map[string]*sfnt.Font)
+		}
+		r.namedCoverage[family] = face
 	}
 }
 
@@ -646,19 +661,41 @@ func (r *renderer) chooseFamily(rn rune, p docx.RunProps) string {
 			return fallbackFamily
 		}
 	}
+	if isCJK(rn) && (p.EastAsiaFontFamily != "" || p.EastAsiaThemeFontRole != "") {
+		p.FontFamily, p.ThemeFontRole = p.EastAsiaFontFamily, p.EastAsiaThemeFontRole
+	}
 	family := r.selectFont(p)
-	if face, ok := r.namedCoverage[family]; ok {
+	face, named := r.namedCoverage[family]
+	if named {
 		if glyph, err := face.GlyphIndex(nil, rn); err == nil && glyph != 0 {
 			return family
 		}
-		if r.fonts[fallbackFamily] {
-			return fallbackFamily
-		}
 	}
-	if r.fonts[fallbackFamily] && isCJK(rn) {
+	if r.fonts[fallbackFamily] && (named || isCJK(rn)) {
+		if p.Bold && isCJK(rn) && r.hasBoldFallback(rn) {
+			return fallbackBoldFamily
+		}
 		return fallbackFamily
 	}
 	return family
+}
+
+func (r *renderer) hasBoldFallback(rn rune) bool {
+	if r.opts.ResolveFallbackBold == nil {
+		return false
+	}
+	if _, tried := r.fonts[fallbackBoldFamily]; !tried {
+		r.fonts[fallbackBoldFamily] = false
+		data := r.opts.ResolveFallbackBold()
+		if face, err := sfnt.Parse(data); err == nil && r.pdf.AddTTFFontData(fallbackBoldFamily, data) == nil {
+			r.fonts[fallbackBoldFamily], r.fallbackBold = true, face
+		}
+	}
+	if r.fallbackBold == nil {
+		return false
+	}
+	glyph, err := r.fallbackBold.GlyphIndex(nil, rn)
+	return err == nil && glyph != 0
 }
 
 // Retain the Unicode quote and the run's own font whenever it has a

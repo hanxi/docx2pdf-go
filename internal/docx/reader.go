@@ -3,6 +3,7 @@ package docx
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"encoding/xml"
 	"fmt"
 	"image"
@@ -12,6 +13,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -243,72 +245,9 @@ func ParseWithPassword(r io.ReaderAt, size int64, password string) (*Document, e
 				doc.Inks[rid] = strokes
 			}
 		case strings.HasPrefix(e.Target, "media/"):
-			full := "word/" + e.Target
-			zf, ok := files[full]
-			if !ok {
-				continue
+			if zf := files["word/"+e.Target]; zf != nil {
+				doc.loadMedia(rid, e.Target, zf)
 			}
-			if strings.HasSuffix(strings.ToLower(e.Target), ".svg") {
-				if img, err := rasterizeSVGAsset(zf); err == nil {
-					doc.Images[rid] = img
-				} else if doc.UnsupportedMedia == nil {
-					doc.UnsupportedMedia = map[string]string{rid: "SVG"}
-				} else {
-					doc.UnsupportedMedia[rid] = "SVG"
-				}
-				continue
-			}
-			if strings.HasSuffix(strings.ToLower(e.Target), ".eps") {
-				// DOS EPS files often carry a TIFF/WMF preview at a fixed
-				// offset in their binary header. We can't interpret
-				// PostScript, but if a TIFF preview is present we decode
-				// it and use that as the image — usually accurate enough
-				// for inline display. EPSs without a preview fall through
-				// to the placeholder path below.
-				if img, ok := extractEPSPreview(zf); ok {
-					doc.Images[rid] = img
-					continue
-				}
-				if doc.UnsupportedMedia == nil {
-					doc.UnsupportedMedia = map[string]string{}
-				}
-				doc.UnsupportedMedia[rid] = "EPS"
-				continue
-			}
-			if label, ok := vectorMediaFormat(e.Target, zf); ok {
-				if doc.UnsupportedMedia == nil {
-					doc.UnsupportedMedia = map[string]string{}
-				}
-				doc.UnsupportedMedia[rid] = label
-				// EMF upgrades happen in two passes:
-				//  1. If the EMF wraps an embedded DIB (very common —
-				//     screenshots, "Picture (Enhanced Metafile)" pastes),
-				//     extract that bitmap and treat the whole EMF as a
-				//     raster image. Renderer picks Images over
-				//     UnsupportedMedia automatically.
-				//  2. Otherwise try a vector replay into a VMLShape.
-				if strings.HasSuffix(strings.ToLower(e.Target), ".emf") {
-					if pngBytes, ok := emfToDIBPng(zf); ok {
-						if img, _, err := image.Decode(bytes.NewReader(pngBytes)); err == nil {
-							doc.Images[rid] = img
-							delete(doc.UnsupportedMedia, rid)
-							continue
-						}
-					}
-					if shape := emfToVMLShape(zf); shape != nil {
-						if doc.EMFShapes == nil {
-							doc.EMFShapes = map[string]*VMLShape{}
-						}
-						doc.EMFShapes[rid] = shape
-					}
-				}
-				continue
-			}
-			img, err := loadImage(zf)
-			if err != nil {
-				continue
-			}
-			doc.Images[rid] = img
 		}
 	}
 
@@ -372,6 +311,12 @@ func ParseWithPassword(r io.ReaderAt, size int64, password string) (*Document, e
 			zf, ok := files[full]
 			if !ok {
 				continue
+			}
+			if e.External {
+				continue
+			}
+			if err := doc.loadPartImages(files, full); err != nil {
+				return nil, fmt.Errorf("%s relationships: %w", full, err)
 			}
 			blocks, err := parseHeaderFooter(zf, doc)
 			if err != nil {
@@ -1383,6 +1328,106 @@ func recordPermStart(pctx *parseDocContext, t xml.StartElement) {
 	pctx.doc.PermissionRanges[pr.ID] = pr
 }
 
+func (doc *Document) loadMedia(rid, target string, zf *zip.File) {
+	if strings.HasSuffix(strings.ToLower(target), ".svg") {
+		if img, err := rasterizeSVGAsset(zf); err == nil {
+			doc.Images[rid] = img
+		} else if doc.UnsupportedMedia == nil {
+			doc.UnsupportedMedia = map[string]string{rid: "SVG"}
+		} else {
+			doc.UnsupportedMedia[rid] = "SVG"
+		}
+		return
+	}
+	if strings.HasSuffix(strings.ToLower(target), ".eps") {
+		// DOS EPS files often carry a TIFF/WMF preview at a fixed
+		// offset in their binary header. We can't interpret
+		// PostScript, but if a TIFF preview is present we decode
+		// it and use that as the image — usually accurate enough
+		// for inline display. EPSs without a preview fall through
+		// to the placeholder path below.
+		if img, ok := extractEPSPreview(zf); ok {
+			doc.Images[rid] = img
+			return
+		}
+		if doc.UnsupportedMedia == nil {
+			doc.UnsupportedMedia = map[string]string{}
+		}
+		doc.UnsupportedMedia[rid] = "EPS"
+		return
+	}
+	if label, ok := vectorMediaFormat(target, zf); ok {
+		if doc.UnsupportedMedia == nil {
+			doc.UnsupportedMedia = map[string]string{}
+		}
+		doc.UnsupportedMedia[rid] = label
+		// EMF upgrades happen in two passes:
+		//  1. If the EMF wraps an embedded DIB (very common —
+		//     screenshots, "Picture (Enhanced Metafile)" pastes),
+		//     extract that bitmap and treat the whole EMF as a
+		//     raster image. Renderer picks Images over
+		//     UnsupportedMedia automatically.
+		//  2. Otherwise try a vector replay into a VMLShape.
+		if strings.HasSuffix(strings.ToLower(target), ".emf") {
+			if pngBytes, ok := emfToDIBPng(zf); ok {
+				if img, _, err := image.Decode(bytes.NewReader(pngBytes)); err == nil {
+					doc.Images[rid] = img
+					delete(doc.UnsupportedMedia, rid)
+					return
+				}
+			}
+			if shape := emfToVMLShape(zf); shape != nil {
+				if doc.EMFShapes == nil {
+					doc.EMFShapes = map[string]*VMLShape{}
+				}
+				doc.EMFShapes[rid] = shape
+			}
+		}
+		return
+	}
+	img, err := loadImage(zf)
+	if err != nil {
+		return
+	}
+	doc.Images[rid] = img
+}
+
+// Image relationships in headers and footers can reuse any rId from the
+// main document. Only resolve images inside the package's media directory.
+func (doc *Document) loadPartImages(files map[string]*zip.File, part string) error {
+	relationships := files[path.Join(path.Dir(part), "_rels", path.Base(part)+".rels")]
+	if relationships == nil {
+		return nil
+	}
+	rels := make(map[string]relEntry)
+	if err := parseRels(relationships, rels); err != nil {
+		return err
+	}
+	for id, rel := range rels {
+		if rel.External || !strings.HasSuffix(rel.Type, "/image") {
+			continue
+		}
+		target := path.Join(path.Dir(part), rel.Target)
+		if strings.HasPrefix(rel.Target, "/") {
+			target = strings.TrimPrefix(path.Clean(rel.Target), "/")
+		}
+		if !strings.HasPrefix(target, "word/media/") || files[target] == nil {
+			continue
+		}
+		rid := part + "#" + id
+		doc.RelTargets[rid] = strings.TrimPrefix(target, "word/")
+		doc.loadMedia(rid, doc.RelTargets[rid], files[target])
+	}
+	return nil
+}
+
+func (doc *Document) mediaID(id string) string {
+	if doc == nil || id == "" {
+		return id
+	}
+	return doc.mediaPrefix + id
+}
+
 // parseHeaderFooter parses a w:hdr or w:ftr XML part into a slice of blocks
 // by reusing the existing paragraph / table decoders. Header/footer parts
 // never carry sectPr, so we ignore that case.
@@ -1393,7 +1438,9 @@ func parseHeaderFooter(f *zip.File, doc *Document) ([]Block, error) {
 	}
 	defer rc.Close()
 	dec := xml.NewDecoder(rc)
-	pctx := &parseDocContext{doc: doc}
+	partDoc := *doc
+	partDoc.mediaPrefix = f.Name + "#"
+	pctx := &parseDocContext{doc: &partDoc}
 	var blocks []Block
 	for {
 		tok, err := dec.Token()
@@ -1711,7 +1758,27 @@ type xmlStyleTcPr struct {
 }
 
 type xmlShdAttr struct {
-	Fill string `xml:"fill,attr"`
+	Fill  string `xml:"fill,attr"`
+	Color string `xml:"color,attr"`
+	Val   string `xml:"val,attr"`
+}
+
+// A clear mask shows the background, and a solid mask shows the
+// foreground. Use the background for unimplemented pattern masks.
+func (s *xmlShdAttr) paragraphFill() string {
+	if s == nil || s.Val == "nil" {
+		return ""
+	}
+	value := s.Fill
+	if s.Val == "solid" {
+		value = s.Color
+	}
+	if len(value) == 6 {
+		if _, err := strconv.ParseUint(value, 16, 24); err == nil {
+			return value
+		}
+	}
+	return ""
 }
 
 type xmlTcBordersS struct {
@@ -1754,14 +1821,17 @@ func (e *xmlBorderEdge) toBorderEdge() BorderEdge {
 }
 
 type xmlStylePPr struct {
-	Jc *struct {
+	Shd *xmlShdAttr `xml:"shd"`
+	Jc  *struct {
 		Val string `xml:"val,attr"`
 	} `xml:"jc"`
 	Spacing *struct {
-		Before   string `xml:"before,attr"`
-		After    string `xml:"after,attr"`
-		Line     string `xml:"line,attr"`
-		LineRule string `xml:"lineRule,attr"`
+		AutoBefore string `xml:"beforeAutospacing,attr"`
+		AutoAfter  string `xml:"afterAutospacing,attr"`
+		Before     string `xml:"before,attr"`
+		After      string `xml:"after,attr"`
+		Line       string `xml:"line,attr"`
+		LineRule   string `xml:"lineRule,attr"`
 	} `xml:"spacing"`
 	NumPr *struct {
 		Ilvl *struct {
@@ -1985,11 +2055,16 @@ func parseStyles(f *zip.File, doc *Document) error {
 					}
 				}
 			}
+			if xs.PPr.Shd != nil {
+				ps.Shading, ps.HasShading = xs.PPr.Shd.paragraphFill(), true
+			}
 			if xs.PPr.Jc != nil {
 				ps.Alignment = jcToAlignment(xs.PPr.Jc.Val)
 				ps.HasAlignment = true
 			}
 			if xs.PPr.Spacing != nil {
+				ps.AutoBefore = autoSpacingFlag(xs.PPr.Spacing.AutoBefore, xs.PPr.Spacing.Before)
+				ps.AutoAfter = autoSpacingFlag(xs.PPr.Spacing.AutoAfter, xs.PPr.Spacing.After)
 				if v := xs.PPr.Spacing.Before; v != "" {
 					if x, err := strconv.Atoi(v); err == nil {
 						ps.SpacingBefore = float64(x) / 20.0
@@ -2055,9 +2130,18 @@ func mergeStyles(parent, child ParagraphStyle) ParagraphStyle {
 	out.ID = child.ID
 	out.BasedOn = child.BasedOn
 	out.Run = MergeRunProps(parent.Run, child.Run)
+	if child.HasShading {
+		out.Shading, out.HasShading = child.Shading, true
+	}
 	if child.HasAlignment {
 		out.Alignment = child.Alignment
 		out.HasAlignment = true
+	}
+	if child.AutoBefore != nil {
+		out.AutoBefore = child.AutoBefore
+	}
+	if child.AutoAfter != nil {
+		out.AutoAfter = child.AutoAfter
 	}
 	if child.HasSpacingBefore {
 		out.HasSpacingBefore = true
@@ -2115,8 +2199,11 @@ func MergeRunProps(parent, child RunProps) RunProps {
 	if child.FontSize != 0 {
 		out.FontSize = child.FontSize
 	}
-	if child.FontFamily != "" {
-		out.FontFamily = child.FontFamily
+	if child.FontFamily != "" || child.ThemeFontRole != "" {
+		out.FontFamily, out.ThemeFontRole = child.FontFamily, child.ThemeFontRole
+	}
+	if child.EastAsiaFontFamily != "" || child.EastAsiaThemeFontRole != "" {
+		out.EastAsiaFontFamily, out.EastAsiaThemeFontRole = child.EastAsiaFontFamily, child.EastAsiaThemeFontRole
 	}
 	if child.Color != "" {
 		out.Color = child.Color
@@ -2144,9 +2231,6 @@ func MergeRunProps(parent, child RunProps) RunProps {
 	}
 	if child.ThemeColor != "" {
 		out.ThemeColor = child.ThemeColor
-	}
-	if child.ThemeFontRole != "" {
-		out.ThemeFontRole = child.ThemeFontRole
 	}
 	if child.LetterSpacingPt != 0 {
 		out.LetterSpacingPt = child.LetterSpacingPt
@@ -2185,8 +2269,10 @@ func MergeRunProps(parent, child RunProps) RunProps {
 // pPr block. Used for docDefaults/pPrDefault so unstyled paragraphs inherit
 // the document-wide defaults Office writes there.
 func pPrDefaultsFromStyle(pp xmlStylePPr) ParaDefaults {
-	out := ParaDefaults{}
+	out := ParaDefaults{Shading: pp.Shd.paragraphFill()}
 	if pp.Spacing != nil {
+		out.AutoBefore = autoSpacingEnabled(pp.Spacing.AutoBefore)
+		out.AutoAfter = autoSpacingEnabled(pp.Spacing.AutoAfter)
 		if v := pp.Spacing.Before; v != "" {
 			if x, err := strconv.Atoi(v); err == nil {
 				out.SpacingBefore = float64(x) / 20.0
@@ -3326,24 +3412,14 @@ func rPrToProps(r xmlRPr, base RunProps) RunProps {
 	if r.Lang != nil {
 		p.Lang = RunLang{Latin: r.Lang.Val, EastAsia: r.Lang.EastAsia, Bidi: r.Lang.Bidi}
 	}
-	if r.RFonts != nil {
-		switch {
-		case r.RFonts.EA != "":
-			p.FontFamily = r.RFonts.EA
-		case r.RFonts.ASCII != "":
-			p.FontFamily = r.RFonts.ASCII
-		case r.RFonts.HAnsi != "":
-			p.FontFamily = r.RFonts.HAnsi
+	if f := r.RFonts; f != nil {
+		if latin, role := cmp.Or(f.ASCII, f.HAnsi), cmp.Or(f.AsciiTheme, f.HAnsiTheme); latin != "" || role != "" {
+			p.FontFamily = latin
+			p.ThemeFontRole = themeFontRole("Ascii", role)
 		}
-		// Theme font role: only set when we don't already have an explicit
-		// face. Word's resolution is: explicit font wins, then theme refs.
-		switch {
-		case r.RFonts.AsciiTheme != "":
-			p.ThemeFontRole = themeFontRole("Ascii", r.RFonts.AsciiTheme)
-		case r.RFonts.HAnsiTheme != "":
-			p.ThemeFontRole = themeFontRole("HAnsi", r.RFonts.HAnsiTheme)
-		case r.RFonts.EATheme != "":
-			p.ThemeFontRole = themeFontRole("EastAsia", r.RFonts.EATheme)
+		if f.EA != "" || f.EATheme != "" {
+			p.EastAsiaFontFamily = f.EA
+			p.EastAsiaThemeFontRole = themeFontRole("EastAsia", f.EATheme)
 		}
 	}
 	if r.EALayout != nil {
@@ -3803,6 +3879,7 @@ func decodeParagraph(dec *xml.Decoder, start xml.StartElement, pctx *parseDocCon
 		case xml.EndElement:
 			if t.Name.Local == start.Name.Local {
 				p.Mark = rPrToProps(markProperties, paraRPr)
+				p.resolveAutoSpacing(doc.Settings.Compat)
 				return p, nil
 			}
 		}
@@ -4037,11 +4114,42 @@ func decodeNumPr(dec *xml.Decoder, start xml.StartElement, p *Paragraph) error {
 	}
 }
 
+// An explicit distance overrides inherited automatic spacing unless the
+// same spacing element requests automatic margins.
+func autoSpacingFlag(value, distance string) *bool {
+	if value == "" && distance != "" {
+		return new(bool)
+	}
+	return optionalOnOff(value)
+}
+
+func autoSpacingEnabled(value string) bool {
+	flag := optionalOnOff(value)
+	return flag != nil && *flag
+}
+
+func (p *Paragraph) resolveAutoSpacing(compat CompatOptions) {
+	// For print, follow Writer's 280-twip HTML paragraph margin. The
+	// compatibility switch defines fixed 5 pt before and 10 pt after.
+	before, after := 14.0, 14.0
+	if fixed := compat.DoNotUseHTMLParagraphAutoSpacing; fixed != nil && *fixed {
+		before, after = 5, 10
+	}
+	if p.AutoBefore {
+		p.SpacingBefore = before
+	}
+	if p.AutoAfter {
+		p.SpacingAfter = after
+	}
+}
+
 func applyParagraphStyle(doc *Document, p *Paragraph, styleID string) RunProps {
 	p.StyleID = styleID
+	p.Shading = doc.ParaDefaults.Shading
 	p.Alignment = AlignLeft
 	p.SpacingBefore = doc.ParaDefaults.SpacingBefore
 	p.SpacingAfter = doc.ParaDefaults.SpacingAfter
+	p.AutoBefore, p.AutoAfter = doc.ParaDefaults.AutoBefore, doc.ParaDefaults.AutoAfter
 	p.LineHeight = doc.ParaDefaults.LineHeight
 	p.List = nil
 	run := doc.Defaults
@@ -4052,6 +4160,15 @@ func applyParagraphStyle(doc *Document, p *Paragraph, styleID string) RunProps {
 		}
 		if st.HasAlignment {
 			p.Alignment = st.Alignment
+		}
+		if st.HasShading {
+			p.Shading = st.Shading
+		}
+		if st.AutoBefore != nil {
+			p.AutoBefore = *st.AutoBefore
+		}
+		if st.AutoAfter != nil {
+			p.AutoAfter = *st.AutoAfter
 		}
 		if st.HasSpacingBefore {
 			p.SpacingBefore = st.SpacingBefore
@@ -4109,6 +4226,12 @@ func decodePPr(dec *xml.Decoder, start xml.StartElement, p *Paragraph, paraRPr *
 				}
 				_ = dec.Skip()
 			case "spacing":
+				if v := autoSpacingFlag(attr(t, "beforeAutospacing"), attr(t, "before")); v != nil {
+					p.AutoBefore = *v
+				}
+				if v := autoSpacingFlag(attr(t, "afterAutospacing"), attr(t, "after")); v != nil {
+					p.AutoAfter = *v
+				}
 				if v := attr(t, "before"); v != "" {
 					if x, err := strconv.Atoi(v); err == nil {
 						p.SpacingBefore = float64(x) / 20.0 // twips → points
@@ -4136,6 +4259,12 @@ func decodePPr(dec *xml.Decoder, start xml.StartElement, p *Paragraph, paraRPr *
 					}
 				}
 				_ = dec.Skip()
+			case "shd":
+				var shading xmlShdAttr
+				if err := dec.DecodeElement(&shading, &t); err != nil {
+					return err
+				}
+				p.Shading = shading.paragraphFill()
 			case "pBdr":
 				// <w:pBdr> wraps top/bottom/left/right edge defs that
 				// describe the paragraph's own border. Markdown's "---"
@@ -4506,16 +4635,10 @@ func decodeRun(dec *xml.Decoder, start xml.StartElement, paraRPr RunProps, doc *
 				}
 				_ = dec.Skip()
 			case "footnoteRef", "endnoteRef":
-				// Auto-number marker inside a footnote/endnote body that
-				// represents "insert the current note's id here". The
-				// runtime ID isn't known at parse time; mark with a
-				// placeholder run that decodeNoteBody can substitute, or
-				// fall back to rendering with the note id from rels
-				// context. We emit a sentinel that the renderer treats as
-				// the note's own id when it later wraps the body.
+				// Resolve the note label in its original run when the page is known.
 				srp := rp
 				srp.VertAlign = "superscript"
-				atoms = append(atoms, Run{Text: "​", Props: srp, FootnoteID: ""})
+				atoms = append(atoms, Run{NoteMark: true, Props: srp})
 				_ = dec.Skip()
 			case "annotationRef":
 				// Reviewer-comment auto-number marker (similar to
@@ -4603,7 +4726,7 @@ func decodeRun(dec *xml.Decoder, start xml.StartElement, paraRPr RunProps, doc *
 						di.WrapType = "behind"
 					}
 					atoms = append(atoms, Run{
-						ImageID:             di.RID,
+						ImageID:             doc.mediaID(di.RID),
 						ImageWidthPt:        di.WPt,
 						ImageHeightPt:       di.HPt,
 						ImageRotationDeg:    di.RotationDeg,
@@ -4837,7 +4960,7 @@ func decodeRun(dec *xml.Decoder, start xml.StartElement, paraRPr RunProps, doc *
 					atoms = append(atoms, Run{HorizontalRule: true, Props: rp})
 				} else if vi.RID != "" {
 					atoms = append(atoms, Run{
-						ImageID:       vi.RID,
+						ImageID:       doc.mediaID(vi.RID),
 						ImageWidthPt:  vi.WPt,
 						ImageHeightPt: vi.HPt,
 						CropTopPct:    vi.CropTPct,
@@ -4851,10 +4974,13 @@ func decodeRun(dec *xml.Decoder, start xml.StartElement, paraRPr RunProps, doc *
 					})
 				} else if vi.Shape != nil {
 					atoms = append(atoms, Run{
-						VMLShape:   vi.Shape,
-						LinkURL:    vi.HyperlinkRID,
-						LinkAnchor: vi.HyperlinkAnchor,
-						Props:      rp,
+						VMLShape:        vi.Shape,
+						ImageAnchored:   vi.Shape.Absolute,
+						AnchorOffsetXPt: vi.Shape.OffsetXPt,
+						AnchorOffsetYPt: vi.Shape.OffsetYPt,
+						LinkURL:         vi.HyperlinkRID,
+						LinkAnchor:      vi.HyperlinkAnchor,
+						Props:           rp,
 					})
 				}
 			case "AlternateContent":
@@ -4959,7 +5085,7 @@ func decodeRun(dec *xml.Decoder, start xml.StartElement, paraRPr RunProps, doc *
 				switch {
 				case vi.RID != "":
 					atoms = append(atoms, Run{
-						ImageID:       vi.RID,
+						ImageID:       doc.mediaID(vi.RID),
 						ImageWidthPt:  vi.WPt,
 						ImageHeightPt: vi.HPt,
 						Props:         rp,
@@ -5685,7 +5811,7 @@ func findDrawingInfo(dec *xml.Decoder, start xml.StartElement, doc *Document) (i
 					info.ImageEffects = append(info.ImageEffects, effs...)
 				}
 				if svgRID != "" {
-					if _, ok := doc.Images[svgRID]; ok {
+					if _, ok := doc.Images[doc.mediaID(svgRID)]; ok {
 						info.RID = svgRID
 					} else {
 						info.RID = rasterRID
@@ -6882,13 +7008,31 @@ type vmlImageMeta struct {
 	HRef string
 }
 
+func vmlPair(value string) (float64, float64) {
+	x, y, _ := strings.Cut(value, ",")
+	return parseCSSLength(x), parseCSSLength(y)
+}
+
+// Word can append a palette reference after an explicit RGB color.
+func vmlColor(value string) string {
+	color, _, _ := strings.Cut(strings.TrimSpace(value), " ")
+	return strings.ToUpper(strings.TrimPrefix(color, "#"))
+}
+
 func decodeVMLShape(dec *xml.Decoder, start xml.StartElement, doc *Document) (*VMLShape, bool, string, float64, float64, vmlImageMeta) {
 	var imgMeta vmlImageMeta
 	kind := start.Name.Local
 	if kind == "shape" {
 		kind = "rect"
+		if attr(start, "connectortype") == "straight" || strings.HasSuffix(attr(start, "type"), "_t32") {
+			kind = "line"
+		}
 	}
 	sh := &VMLShape{Kind: kind}
+	originX, originY := vmlPair(attr(start, "coordorigin"))
+	if kind == "group" {
+		sh.CoordSizeW, sh.CoordSizeH = vmlPair(attr(start, "coordsize"))
+	}
 	var rid string
 	var isHR bool
 
@@ -6901,6 +7045,32 @@ func decodeVMLShape(dec *xml.Decoder, start xml.StartElement, doc *Document) (*V
 	}
 
 	if style := attr(start, "style"); style != "" {
+		for _, property := range strings.Split(style, ";") {
+			k, v, ok := strings.Cut(property, ":")
+			if !ok {
+				continue
+			}
+			v = strings.TrimSpace(v)
+			switch strings.ToLower(strings.TrimSpace(k)) {
+			case "left", "margin-left":
+				sh.OffsetXPt = parseCSSLength(v)
+			case "top", "margin-top":
+				sh.OffsetYPt = parseCSSLength(v)
+			case "position":
+				sh.Absolute = v == "absolute"
+			case "mso-position-horizontal-relative":
+				sh.RelativeH = v
+			case "mso-position-vertical-relative":
+				sh.RelativeV = v
+			case "v-text-anchor":
+				switch v {
+				case "middle":
+					sh.TextAnchor = "ctr"
+				case "bottom":
+					sh.TextAnchor = "b"
+				}
+			}
+		}
 		w, h := parseVMLSize(style)
 		if w > 0 {
 			sh.WidthPt = w
@@ -6913,10 +7083,10 @@ func decodeVMLShape(dec *xml.Decoder, start xml.StartElement, doc *Document) (*V
 		isHR = true
 	}
 	if v := attr(start, "fillcolor"); v != "" {
-		sh.FillColor = strings.TrimPrefix(strings.ToUpper(v), "#")
+		sh.FillColor = vmlColor(v)
 	}
 	if v := attr(start, "strokecolor"); v != "" {
-		sh.StrokeColor = strings.TrimPrefix(strings.ToUpper(v), "#")
+		sh.StrokeColor = vmlColor(v)
 	}
 	if v := attr(start, "strokeweight"); v != "" {
 		sh.StrokeWeightPt = parseCSSLength(v)
@@ -6958,6 +7128,10 @@ func decodeVMLShape(dec *xml.Decoder, start xml.StartElement, doc *Document) (*V
 					rid = childRID
 				}
 				if child != nil {
+					if sh.CoordSizeW > 0 && sh.CoordSizeH > 0 {
+						child.OffsetXPt -= originX
+						child.OffsetYPt -= originY
+					}
 					sh.Children = append(sh.Children, *child)
 				}
 				continue
@@ -6984,7 +7158,7 @@ func decodeVMLShape(dec *xml.Decoder, start xml.StartElement, doc *Document) (*V
 				continue
 			case "fill":
 				if v := attr(t, "color"); v != "" {
-					sh.FillColor = strings.TrimPrefix(strings.ToUpper(v), "#")
+					sh.FillColor = vmlColor(v)
 				}
 				// v:fill type="tile|frame|gradient|gradientRadial|pattern|
 				// solid|background" — capture the kind plus the second
@@ -7004,7 +7178,7 @@ func decodeVMLShape(dec *xml.Decoder, start xml.StartElement, doc *Document) (*V
 					// present so the shape isn't blank but treat as solid.
 				}
 				if v := attr(t, "color2"); v != "" && sh.GradientKind != "" {
-					stop2 := GradientStop{Pos: 1.0, Color: strings.TrimPrefix(strings.ToUpper(v), "#")}
+					stop2 := GradientStop{Pos: 1.0, Color: vmlColor(v)}
 					stop1 := GradientStop{Pos: 0.0, Color: sh.FillColor}
 					if sh.FillColor == "" {
 						stop1.Color = "FFFFFF"
@@ -7020,7 +7194,7 @@ func decodeVMLShape(dec *xml.Decoder, start xml.StartElement, doc *Document) (*V
 				continue
 			case "stroke":
 				if v := attr(t, "color"); v != "" {
-					sh.StrokeColor = strings.TrimPrefix(strings.ToUpper(v), "#")
+					sh.StrokeColor = vmlColor(v)
 				}
 				if v := attr(t, "weight"); v != "" {
 					sh.StrokeWeightPt = parseCSSLength(v)
@@ -8508,6 +8682,12 @@ func decodeSectPr(dec *xml.Decoder, start xml.StartElement, pctx *parseDocContex
 				}
 				_ = dec.Skip()
 			case "pgMar":
+				if x, err := strconv.Atoi(attr(t, "header")); err == nil && x >= 0 {
+					sec.HeaderTwips = &x
+				}
+				if x, err := strconv.Atoi(attr(t, "footer")); err == nil && x >= 0 {
+					sec.FooterTwips = &x
+				}
 				if v := attr(t, "gutter"); v != "" {
 					if x, err := strconv.Atoi(v); err == nil {
 						sec.GutterTwips = x
@@ -8698,6 +8878,14 @@ func attr(se xml.StartElement, local string) string {
 //
 // Treats `w:val` absent the same as ON, per spec. Common ON values
 // ("1", "true", "on") all map to true; everything else is OFF.
+func optionalOnOff(v string) *bool {
+	if v == "" {
+		return nil
+	}
+	on := v == "1" || v == "true" || v == "on"
+	return &on
+}
+
 func onOff(se xml.StartElement) bool {
 	v := attr(se, "val")
 	switch v {

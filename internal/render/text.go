@@ -12,15 +12,17 @@ import (
 
 // atom is one breakable unit on a line.
 type atom struct {
-	kind       atomKind
-	text       string // for word/space; for atomBookmark, the anchor name
-	props      docx.RunProps
-	imageID    string
-	linkRID    string
-	linkAnchor string
-	fontFamily string
-	width      float64
-	height     float64
+	kind           atomKind
+	text           string // for word/space; for atomBookmark, the anchor name
+	props          docx.RunProps
+	imageID        string
+	processedImage image.Image
+	vectorTarget   string
+	linkRID        string
+	linkAnchor     string
+	fontFamily     string
+	width          float64
+	height         float64
 	// anchored signals an image from wp:anchor (floating). When true the
 	// renderer respects anchorAlignH for horizontal placement instead of
 	// drawing at the inline cursor.
@@ -348,7 +350,7 @@ func (r *renderer) runsToAtoms(runs []docx.Run) []atom {
 			if h <= 0 {
 				h = 24
 			}
-			if w > r.contentW {
+			if w > r.contentW && !s.Absolute {
 				scale := r.contentW / w
 				w *= scale
 				h *= scale
@@ -375,7 +377,12 @@ func (r *renderer) runsToAtoms(runs []docx.Run) []atom {
 		}
 		if run.ImageID != "" {
 			img, ok := r.doc.Images[run.ImageID]
-			if !ok {
+			target := r.doc.RelTargets[run.ImageID]
+			vector := ""
+			if target != "" && len(r.opts.VectorImages[target]) != 0 && run.ImageWidthPt > 0 && run.ImageHeightPt > 0 {
+				vector = target
+			}
+			if !ok && vector == "" {
 				// EMF vector replay: when emfToVMLShape produced a
 				// shape, render that instead of the placeholder label.
 				if r.doc.EMFShapes != nil {
@@ -455,19 +462,15 @@ func (r *renderer) runsToAtoms(runs []docx.Run) []atom {
 			}
 			cropped := run.CropTopPct > 0 || run.CropBottomPct > 0 || run.CropLeftPct > 0 || run.CropRightPct > 0
 			hasEffects := len(run.ImageEffects) > 0
-			imgID := run.ImageID
-			if cropped || hasEffects {
+			var processed image.Image
+			if vector == "" && (cropped || hasEffects) {
 				if cropped {
 					img = cropImage(img, run.CropTopPct, run.CropBottomPct, run.CropLeftPct, run.CropRightPct)
 				}
 				if hasEffects {
 					img = applyImageEffects(img, run.ImageEffects)
 				}
-				if r.croppedCache == nil {
-					r.croppedCache = map[string]image.Image{}
-				}
-				imgID = run.ImageID + ":fx"
-				r.croppedCache[imgID] = img
+				processed = img
 			}
 			var w, h float64
 			// wp14:pctWidth / pctHeight (thousandths of a percent) trump
@@ -477,6 +480,12 @@ func (r *renderer) runsToAtoms(runs []docx.Run) []atom {
 			pctW := r.resolvePctSize(run.ImagePctWidth, run.ImagePctRelFromH, true)
 			pctH := r.resolvePctSize(run.ImagePctHeight, run.ImagePctRelFromV, false)
 			switch {
+			case vector != "":
+				w, h = run.ImageWidthPt, run.ImageHeightPt
+				if w > r.contentW {
+					h *= r.contentW / w
+					w = r.contentW
+				}
 			case pctW > 0 && pctH > 0:
 				w, h = pctW, pctH
 			case pctW > 0:
@@ -506,8 +515,8 @@ func (r *renderer) runsToAtoms(runs []docx.Run) []atom {
 				w, h = r.fitImage(img)
 			}
 			out = append(out, atom{
-				kind:                atomImage,
-				imageID:             imgID,
+				kind:    atomImage,
+				imageID: run.ImageID, processedImage: processed, vectorTarget: vector,
 				width:               w,
 				height:              h,
 				props:               run.Props,
@@ -738,7 +747,7 @@ func (r *renderer) resolveURL(rid string) string {
 	return ""
 }
 
-func (r *renderer) layoutLine(atoms []atom, align docx.Alignment) error {
+func (r *renderer) layoutLine(atoms []atom, align docx.Alignment, shading string) error {
 	var line []atom
 	var lineW float64
 	var lineMaxH float64
@@ -750,7 +759,12 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment) error {
 
 	flush := func(isLast bool) error {
 		if len(line) == 0 {
-			r.cursorY += r.applyLineHeight(r.opts.DefaultFontSize * 1.2)
+			height := r.applyLineHeight(r.opts.DefaultFontSize * 1.2)
+			if shading != "" {
+				r.ensureRoom(height)
+				r.shadeParagraphLine(shading, r.marL-hang, r.contentW+hang, height)
+			}
+			r.cursorY += height
 			// An empty first line still "uses up" the hanging — clear so the
 			// next non-empty line wraps at the normal margin.
 			hang = 0
@@ -767,7 +781,13 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment) error {
 		if lineMaxH == 0 {
 			lineMaxH = r.opts.DefaultFontSize * 1.2
 		}
-		lineMaxH = r.applyLineHeight(lineMaxH)
+		var pictureHeight float64
+		for _, a := range line {
+			if a.kind == atomImage {
+				pictureHeight = max(pictureHeight, a.height)
+			}
+		}
+		lineMaxH = r.lineHeightWithPicture(lineMaxH, pictureHeight)
 		r.ensureRoom(lineMaxH)
 
 		// Effective geometry for this specific line: first physical line gets
@@ -782,6 +802,7 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment) error {
 		if x0, w0, ok := r.lineBandAdjust(r.cursorY, x, effW); ok {
 			x, effW = x0, w0
 		}
+		r.shadeParagraphLine(shading, x, effW, lineMaxH)
 		extraSpace := 0.0
 		switch align {
 		case docx.AlignCenter:
@@ -804,7 +825,7 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment) error {
 		// One-shot: subsequent flushes use the normal margin.
 		hang = 0
 
-		baseline := r.cursorY + lineMaxH*0.8
+		baseline := r.cursorY + max(lineMaxH*0.8, pictureHeight)
 
 		// Bar tab stops paint a vertical rule at their absolute X across
 		// every line of the paragraph. They are decorative (the cursor
@@ -1047,7 +1068,7 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment) error {
 				// the same trick browsers use for fonts that don't ship a
 				// bold variant — readable, not pretty. A real bold TTF
 				// (Options.FontBold) is always better when available.
-				if a.props.Bold && !r.fonts[boldFamily] && a.text != "" {
+				if a.props.Bold && !r.fonts[boldFamily] && a.fontFamily != fallbackBoldFamily && a.text != "" {
 					r.pdf.SetX(cx + 0.3)
 					r.pdf.SetY(topY)
 					_ = r.pdf.Cell(nil, a.text)
@@ -1137,7 +1158,7 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment) error {
 				absStop := stopX + x
 
 				switch tabAlign {
-				case "right", "decimal":
+				case "center", "right", "decimal":
 					totalW := 0.0
 					for j := i + 1; j < len(line); j++ {
 						if line[j].kind == atomTab || line[j].kind == atomBreak {
@@ -1145,10 +1166,10 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment) error {
 						}
 						totalW += line[j].width
 					}
-					start := absStop - totalW
-					if start < cx {
-						start = cx
+					if tabAlign == "center" {
+						totalW /= 2
 					}
+					start := max(cx, absStop-totalW)
 					if leader != "" {
 						drawTabLeader(r, leader, cx, start, baseline, a.props, r.opts.DefaultFontSize)
 					}
@@ -1167,15 +1188,6 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment) error {
 					r.fields.bookmarkPages[a.text] = r.pdf.GetNumberOfPages()
 				}
 			case atomImage:
-				var img image.Image
-				if strings.Contains(a.imageID, ":crop") {
-					img = r.croppedCache[a.imageID]
-				} else {
-					img = r.doc.Images[a.imageID]
-				}
-				if img == nil {
-					continue
-				}
 				// For anchored (wp:anchor) images, honor positionH alignment.
 				// We can't implement full text-wrap layout, but we can at
 				// least shift the image horizontally so it lands roughly
@@ -1193,7 +1205,12 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment) error {
 						imgX = r.marL
 					}
 				}
-				if err := r.drawTransformedImage(img, imgX, r.cursorY, a.width, a.height, a.imageRotationDeg, a.imageFlipH, a.imageFlipV); err != nil {
+				// Inline drawings align at the bottom of their shared line.
+				imgY := r.cursorY
+				if !a.anchored {
+					imgY += max(0, lineMaxH-a.height)
+				}
+				if err := r.drawPicture(&a, imgX, imgY); err != nil {
 					return err
 				}
 				// Image hyperlink: a:hlinkClick on wp:docPr / pic:cNvPr.
@@ -1202,9 +1219,9 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment) error {
 				// covering the drawn image bounds. Also applies to anchored
 				// images — they get their click target where they land.
 				if url := r.resolveURL(a.linkRID); url != "" {
-					r.pdf.AddExternalLink(url, imgX, r.cursorY, a.width, a.height)
+					r.pdf.AddExternalLink(url, imgX, imgY, a.width, a.height)
 				} else if a.linkAnchor != "" {
-					r.pdf.AddInternalLink(a.linkAnchor, imgX, r.cursorY, a.width, a.height)
+					r.pdf.AddInternalLink(a.linkAnchor, imgX, imgY, a.width, a.height)
 				}
 				if a.anchored {
 					// Anchored image — don't advance the inline cursor.
@@ -1315,7 +1332,7 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment) error {
 		if (a.kind == atomImage || a.kind == atomVMLShape) && a.anchored &&
 			(a.anchorWrap == "square" || a.anchorWrap == "tight") &&
 			(a.anchorAlignH == "left" || a.anchorAlignH == "right" ||
-				a.anchorAlignH == "inside" || a.anchorAlignH == "outside") {
+				a.anchorAlignH == "inside" || a.anchorAlignH == "outside" || a.anchorOffsetXPt != 0) {
 			r.drawFloatingShapeWithWrap(&a)
 			continue
 		}
@@ -1660,17 +1677,13 @@ func (r *renderer) drawFloatingShapeWithWrap(a *atom) {
 		// is specified (especially in templates exported from web editors)
 		// so honoring it keeps captions/portraits aligned with the source.
 		imgX += a.anchorOffsetXPt
+		shapeTop += a.anchorOffsetYPt
+		if a.anchorAlignH == "" && imgX+a.width/2 > r.marL+r.contentW/2 {
+			side = "right"
+		}
 	}
 	if a.kind == atomImage {
-		var img image.Image
-		if strings.Contains(a.imageID, ":crop") {
-			img = r.croppedCache[a.imageID]
-		} else {
-			img = r.doc.Images[a.imageID]
-		}
-		if img != nil {
-			_ = r.drawImage(img, imgX, shapeTop, a.width, a.height)
-		}
+		_ = r.drawPicture(a, imgX, shapeTop)
 	} else if a.shape != nil {
 		drawVMLShape(r, a.shape, imgX, shapeTop, a.width, a.height)
 	}
@@ -1752,17 +1765,22 @@ func (r *renderer) drawFloatingShapeBehind(a *atom) {
 			imgX = r.marL
 		}
 		imgY = r.cursorY + a.anchorOffsetYPt
+		if a.shape != nil && a.shape.Absolute {
+			if a.shape.RelativeH == "page" {
+				imgX = a.anchorOffsetXPt
+			}
+			switch a.shape.RelativeV {
+			case "page":
+				imgY = a.anchorOffsetYPt
+			case "bottom-margin-area":
+				imgY = min(r.pageH-a.height, r.pageH-r.marB) + a.anchorOffsetYPt
+			case "margin":
+				imgY = r.marT + a.anchorOffsetYPt
+			}
+		}
 	}
 	if a.kind == atomImage {
-		var img image.Image
-		if strings.Contains(a.imageID, ":crop") {
-			img = r.croppedCache[a.imageID]
-		} else {
-			img = r.doc.Images[a.imageID]
-		}
-		if img != nil {
-			_ = r.drawImage(img, imgX, imgY, a.width, a.height)
-		}
+		_ = r.drawPicture(a, imgX, imgY)
 	} else if a.shape != nil {
 		drawVMLShape(r, a.shape, imgX, imgY, a.width, a.height)
 	}

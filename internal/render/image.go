@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
+	"io"
 	"strconv"
 
 	"github.com/hanxi/docx2pdf-go/internal/docx"
@@ -337,6 +338,40 @@ func mustHex(hex string, fallback color.NRGBA) color.NRGBA {
 		B: uint8(v),
 		A: 255,
 	}
+}
+
+// Keep each stream alive for the lifetime of its imported PDF template.
+type vectorTemplate struct {
+	id     int
+	source *io.ReadSeeker
+}
+
+func (r *renderer) drawPicture(a *atom, x, y float64) error {
+	if a.vectorTarget != "" {
+		if r.vectorTemplates == nil {
+			r.vectorTemplates = make(map[string]vectorTemplate)
+		}
+		form, ok := r.vectorTemplates[a.vectorTarget]
+		if !ok {
+			var stream io.ReadSeeker = bytes.NewReader(r.opts.VectorImages[a.vectorTarget])
+			form = vectorTemplate{id: r.pdf.ImportPageStream(&stream, 1, "/MediaBox"), source: &stream}
+			r.vectorTemplates[a.vectorTarget] = form
+		}
+		if a.imageRotationDeg != 0 {
+			r.pdf.Rotate(a.imageRotationDeg, x+a.width/2, y+a.height/2)
+			defer r.pdf.RotateReset()
+		}
+		r.pdf.UseImportedTemplate(form.id, x, y, a.width, a.height)
+		return nil
+	}
+	img := a.processedImage
+	if img == nil {
+		img = r.doc.Images[a.imageID]
+	}
+	if img == nil {
+		return nil
+	}
+	return r.drawTransformedImage(img, x, y, a.width, a.height, a.imageRotationDeg, a.imageFlipH, a.imageFlipV)
 }
 
 // drawTransformedImage applies optional flip + rotation to an image

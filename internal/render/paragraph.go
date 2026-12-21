@@ -2,6 +2,7 @@ package render
 
 import (
 	"image"
+	"maps"
 	"strconv"
 	"strings"
 
@@ -145,6 +146,7 @@ func (r *renderer) drawParagraph(p docx.Paragraph) error {
 	if len(p.Runs) == 0 && p.List == nil {
 		height := r.emptyParagraphLineHeight(p)
 		r.ensureRoom(height)
+		r.shadeParagraphLine(p.Shading, r.marL+p.IndentLeftPt, r.contentW-p.IndentLeftPt, height)
 		r.cursorY += height + p.SpacingAfter
 		r.prevStyleID = p.StyleID
 		return nil
@@ -242,7 +244,7 @@ func (r *renderer) drawParagraph(p docx.Paragraph) error {
 		}
 	}
 
-	if err := r.layoutLine(atoms, align); err != nil {
+	if err := r.layoutLine(atoms, align, p.Shading); err != nil {
 		r.restoreParagraphState(savedColIdx, savedMarL, savedContentW, savedLine)
 		r.pendingMarker = nil
 		r.firstLineHangPt = 0
@@ -291,6 +293,19 @@ func (r *renderer) drawParagraph(p docx.Paragraph) error {
 // drawParagraphFrameBorders paints any combination of top / bottom /
 // left / right edges declared in w:pBdr. The four edges share the same
 // BorderEdge shape as table cells (width Sz in pt, hex Color, style).
+// Paint after pagination and before the marker, glyphs and run highlights.
+// Use the paragraph width even for centered and right-aligned text.
+func (r *renderer) shadeParagraphLine(fill string, left, width, height float64) {
+	if len(fill) != 6 || width <= 0 || height <= 0 {
+		return
+	}
+	red, green, blue := parseHexColor(fill)
+	r.pdf.SaveGraphicsState()
+	r.pdf.SetFillColor(red, green, blue)
+	r.pdf.RectFromUpperLeftWithStyle(left, r.cursorY, width, height, "F")
+	r.pdf.RestoreGraphicsState()
+}
+
 func (r *renderer) drawParagraphFrameBorders(p docx.Paragraph, topY, bottomY float64) {
 	b := p.Borders
 	if !(b.Top.Has() || b.Bottom.Has() || b.Left.Has() || b.Right.Has()) {
@@ -326,6 +341,82 @@ func (r *renderer) restoreParagraphState(savedColIdx int, savedMarL, savedConten
 	r.contentW = savedContentW
 }
 
+// A format-only override can continue a list while switching the visible
+// marker (for example 1, B, C, 4). Link it only when the shared abstract
+// list has one unambiguous base instance. Explicit restarts stay independent.
+func listContinuations(n docx.Numbering) map[int]int {
+	base := make(map[int]int)
+	for id, abs := range n.NumToAbs {
+		if len(n.Overrides[id]) != 0 {
+			continue
+		}
+		if _, seen := base[abs]; seen {
+			base[abs] = 0
+		} else {
+			base[abs] = id
+		}
+	}
+	result := make(map[int]int)
+	for id, levels := range n.Overrides {
+		abs, found := n.NumToAbs[id]
+		if !found || base[abs] == 0 || len(levels) == 0 {
+			continue
+		}
+		changed := false
+		for level, override := range levels {
+			original, ok := n.Abstract[abs].Levels[level]
+			if !ok || override.LvlReplace == nil || override.StartOverride != 0 || override.LvlReplace.Start != original.Start {
+				changed = false
+				break
+			}
+			changed = changed || override.LvlReplace.Format != original.Format
+		}
+		if changed {
+			result[id] = base[abs]
+		}
+	}
+	return result
+}
+
+// Adjacent paragraphs share one gap. drawParagraph already advanced
+// by the previous after-spacing, so only add the remaining distance.
+// Hard page breaks and intervening tables start a new sequence.
+func paragraphSpacing(blocks []docx.Block, i int, p docx.Paragraph) docx.Paragraph {
+	p = listSpacing(blocks, i, p)
+	if i == 0 || p.PageBreak || p.SpacingBefore <= 0 {
+		return p
+	}
+	prev, ok := blocks[i-1].(docx.Paragraph)
+	if !ok || len(prev.Runs) > 0 && prev.Runs[len(prev.Runs)-1].IsBreak && prev.Runs[len(prev.Runs)-1].Text == "\f" {
+		return p
+	}
+	prev = listSpacing(blocks, i-1, prev)
+	p.SpacingBefore = max(0, p.SpacingBefore-prev.SpacingAfter)
+	return p
+}
+
+// Word suppresses the automatic gap inside consecutive items, including
+// across different indentation levels. Explicit paragraph spacing survives.
+func listSpacing(blocks []docx.Block, i int, p docx.Paragraph) docx.Paragraph {
+	if p.List == nil {
+		return p
+	}
+	same := func(index int) bool {
+		if index < 0 || index >= len(blocks) {
+			return false
+		}
+		other, ok := blocks[index].(docx.Paragraph)
+		return ok && other.List != nil && other.List.NumID == p.List.NumID
+	}
+	if p.AutoBefore && same(i-1) {
+		p.SpacingBefore = 0
+	}
+	if p.AutoAfter && same(i+1) {
+		p.SpacingAfter = 0
+	}
+	return p
+}
+
 // resolveListMarker returns the marker text/image to draw, the left indent
 // in points (applied to the whole paragraph), and the marker-to-content gap.
 //
@@ -341,32 +432,27 @@ func (r *renderer) resolveListMarker(li docx.ListInfo) (marker string, img image
 	if !ok {
 		return
 	}
-	lv, ok := an.Levels[li.Level]
-	if !ok {
-		return
-	}
-
-	// w:lvlOverride lives on the w:num, not the abstractNum. A num that
-	// inherits a shared abstract can either: replace the whole level
-	// definition (w:lvl child of w:lvlOverride), or override just the
-	// initial counter (w:startOverride).
-	var startOverride int
-	if numOv, ok := r.doc.Numbering.Overrides[li.NumID]; ok {
-		if ov, ok := numOv[li.Level]; ok {
-			if ov.LvlReplace != nil {
-				lv = *ov.LvlReplace
-			}
-			if ov.StartOverride > 0 {
-				startOverride = ov.StartOverride
+	// Resolve all replaced levels together. Nested %1.%2 markers can
+	// refer to the format of an overridden parent level.
+	levels := an.Levels
+	overrides := r.doc.Numbering.Overrides[li.NumID]
+	if len(overrides) != 0 {
+		levels = maps.Clone(levels)
+		for level, change := range overrides {
+			if change.LvlReplace != nil && levels != nil {
+				levels[level] = *change.LvlReplace
 			}
 		}
 	}
-
-	// Counter state is keyed by numId (not abstractNumId) so that distinct
-	// w:num records — even when sharing an abstractNum — keep independent
-	// counters. Word's "continuation" lists explicitly share the same numId,
-	// so this also preserves the legacy continuation behavior.
+	lv, ok := levels[li.Level]
+	if !ok {
+		return
+	}
+	startOverride := overrides[li.Level].StartOverride
 	counterKey := li.NumID
+	if base, ok := r.listContinuations[li.NumID]; ok {
+		counterKey = base
+	}
 	if r.counters[counterKey] == nil {
 		r.counters[counterKey] = map[int]int{}
 	}
@@ -387,7 +473,7 @@ func (r *renderer) resolveListMarker(li docx.ListInfo) (marker string, img image
 	//                            when WE just advanced level li.Level, only
 	//                            child-levels whose lvlRestart points at
 	//                            li.Level (or unset/<0) get reset.
-	for k, child := range an.Levels {
+	for k, child := range levels {
 		if k <= li.Level {
 			continue
 		}
@@ -443,12 +529,28 @@ func (r *renderer) resolveListMarker(li docx.ListInfo) (marker string, img image
 		}
 	}
 
-	marker = formatLevelTextAt(lv, an.Levels, r.counters[counterKey], li.Level)
+	marker = formatLevelTextAt(lv, levels, r.counters[counterKey], li.Level)
 	// Choose a font hint for the marker. Bullet levels often carry a
 	// w:rFonts pointing at "Symbol" / "Wingdings"; only honor it for
 	// bullet markers — for numeric markers the body font is correct.
 	if lv.Format == "bullet" && lv.MarkerFontFamily != "" {
 		fontFamily = lv.MarkerFontFamily
+		// Word stores legacy symbol glyph indices in the Unicode private use area.
+		// Map the common markers to printable glyphs for ordinary Unicode fonts.
+		switch marker {
+		case "\uf0b7":
+			marker = "•"
+		case "\uf0a7":
+			marker = "▪"
+		case "\uf0d8":
+			marker = "➢"
+		case "\uf0fc":
+			marker = "✓"
+		}
+		if marker != lv.Text {
+			fontFamily = ""
+			props.FontFamily = ""
+		}
 	}
 	// w:suff controls what separates the marker from the body:
 	//   "tab"     — default: tab to next tabstop (we approximate with hangPt)

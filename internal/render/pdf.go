@@ -34,6 +34,11 @@ import (
 
 // Options controls font selection, page numbering, fields, and tracing.
 type Options struct {
+	// VectorImages maps internal media targets (e.g. "media/image1.wmf")
+	// to single-page PDFs prepared by the caller's trusted image decoder.
+	// Never populate this map with unvalidated bytes from a document.
+	VectorImages map[string][]byte
+
 	// SourceFilename and Author are surfaced to FILENAME / AUTHOR fields.
 	// Empty values cause those fields to fall through to their cached text.
 	SourceFilename string
@@ -94,6 +99,9 @@ type Options struct {
 	// Embedded document faces take priority. A nil result uses the default
 	// renderer fonts. Returned bytes must stay immutable during rendering.
 	ResolveFont func(family string, bold, italic bool) []byte
+	// ResolveFallbackBold supplies the optional bold companion of FontFallback.
+	// It is called once per render, only for CJK text that needs that face.
+	ResolveFallbackBold func() []byte
 	// DefaultFontSize is the size in points used when the document does
 	// not specify one. Word's default is 11pt.
 	DefaultFontSize float64
@@ -366,11 +374,12 @@ func RenderWriter(doc *docx.Document, w io.Writer, opts Options) error {
 		CreationDate: creationDate,
 	})
 	r := &renderer{
-		pdf:      &pdf,
-		doc:      doc,
-		opts:     opts,
-		fonts:    map[string]bool{},
-		counters: map[int]map[int]int{},
+		pdf:               &pdf,
+		doc:               doc,
+		opts:              opts,
+		fonts:             map[string]bool{},
+		counters:          map[int]map[int]int{},
+		listContinuations: listContinuations(doc.Numbering),
 		fields: fieldVars{
 			now:           time.Now(),
 			decimalSymbol: doc.Settings.DecimalSymbol,
@@ -462,6 +471,7 @@ func RenderWriter(doc *docx.Document, w io.Writer, opts Options) error {
 		r.contentW = r.pageW - r.marL - r.marR
 		r.activeDocGrid = sec.DocGrid
 		applyPageBorderMargins(r, sec.Borders)
+		r.reservePageDecorations(sec)
 		r.lineNumCounter = sec.LineNumbering.Start
 		if r.lineNumCounter < 1 {
 			r.lineNumCounter = 1
@@ -603,6 +613,7 @@ func RenderWriter(doc *docx.Document, w io.Writer, opts Options) error {
 		for bi, b := range sec.Blocks {
 			switch v := b.(type) {
 			case docx.Paragraph:
+				v = paragraphSpacing(sec.Blocks, bi, v)
 				// Cross-paragraph keepNext bonding: when v.KeepNext and
 				// the next block is also a paragraph, seed an estimate
 				// of its height so drawParagraph can reserve room for
@@ -611,7 +622,7 @@ func RenderWriter(doc *docx.Document, w io.Writer, opts Options) error {
 				if v.KeepNext && bi+1 < len(sec.Blocks) {
 					switch nb := sec.Blocks[bi+1].(type) {
 					case docx.Paragraph:
-						r.nextBlockMinHeight = r.measureParagraph(nb)
+						r.nextBlockMinHeight = r.measureParagraph(paragraphSpacing(sec.Blocks, bi+1, nb))
 					case docx.Table:
 						r.nextBlockMinHeight = r.measureTable(nb)
 					}
@@ -717,22 +728,26 @@ func RenderWriter(doc *docx.Document, w io.Writer, opts Options) error {
 // renderer carries the drawing state through one Render call. Methods on
 // renderer live in the topic-specific files (page.go, paragraph.go, ...).
 type renderer struct {
-	pdf           *gopdf.GoPdf
-	doc           *docx.Document
-	opts          Options
-	pageW         float64
-	pageH         float64
-	marL          float64
-	marR          float64
-	marT          float64
-	marB          float64
-	contentW      float64
-	cursorY       float64
-	fonts         map[string]bool // registered font names
-	namedFonts    map[namedFontKey]string
-	namedCoverage map[string]*sfnt.Font
-	counters      map[int]map[int]int // numId → level → next counter value
-	noPageBreak   bool                // when true, ensureRoom never adds pages
+	vectorTemplates map[string]vectorTemplate
+
+	pdf               *gopdf.GoPdf
+	doc               *docx.Document
+	opts              Options
+	pageW             float64
+	pageH             float64
+	marL              float64
+	marR              float64
+	marT              float64
+	marB              float64
+	contentW          float64
+	cursorY           float64
+	fonts             map[string]bool // registered font names
+	namedFonts        map[namedFontKey]string
+	namedCoverage     map[string]*sfnt.Font
+	fallbackBold      *sfnt.Font
+	listContinuations map[int]int
+	counters          map[int]map[int]int // numId → level → next counter value
+	noPageBreak       bool                // when true, ensureRoom never adds pages
 	// nextBlockMinHeight is the estimated minimum height (in points) of
 	// the block that will be drawn immediately after the current one.
 	// Set by the caller before drawParagraph when a keepNext paragraph
@@ -765,8 +780,6 @@ type renderer struct {
 	// metadata without an extra argument on every call. Nil outside the
 	// drawChart scope.
 	curChart *docx.ChartData
-	// croppedCache stores cropped image instances keyed by "<origID>:crop".
-	croppedCache map[string]image.Image
 	// pendingFootnotes holds IDs queued for page-bottom render. ensureRoom
 	// (and the end-of-body finalizer) drains this list before a page break.
 	pendingFootnotes []pendingNote

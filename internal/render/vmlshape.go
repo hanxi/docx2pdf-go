@@ -1727,7 +1727,7 @@ func drawShapeParagraph(r *renderer, p docx.Paragraph, left, y, right, bottom fl
 	if p.List != nil {
 		bulletPrefix = "• "
 	}
-	for _, run := range p.Runs {
+	for _, run := range flattenFields(p.Runs, r.fields) {
 		if run.Text == "" || run.FieldBegin || run.FieldSep || run.FieldEnd || run.InstrText != "" {
 			continue
 		}

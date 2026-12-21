@@ -9,6 +9,24 @@ import (
 	"github.com/signintech/gopdf"
 )
 
+// A positive body margin gives the minimum clearance. With explicit
+// header/footer distances, reserve the in-flow text and inline pictures
+// too. Floating artwork is positioned independently of these lines.
+func (r *renderer) reservePageDecorations(sec docx.Section) {
+	if sec.HeaderTwips != nil && r.marT >= 0 && len(sec.HeaderBlocks) > 0 {
+		bottom := twipsToPt(*sec.HeaderTwips) + r.measureBlocks(sec.HeaderBlocks)
+		if bottom < r.pageH-r.marB-r.opts.DefaultFontSize {
+			r.marT = max(r.marT, bottom)
+		}
+	}
+	if sec.FooterTwips != nil && r.marB >= 0 && len(sec.FooterBlocks) > 0 {
+		clearance := twipsToPt(*sec.FooterTwips) + r.measureBlocks(sec.FooterBlocks)
+		if clearance < r.pageH-r.marT-r.opts.DefaultFontSize {
+			r.marB = max(r.marB, clearance)
+		}
+	}
+}
+
 // stampPageDecorations renders header/footer onto every page after the body
 // is finalized. Each PDF page is mapped to its owning section via
 // sectionPageStart so multi-section docs use the right header/footer and
@@ -154,6 +172,9 @@ func (r *renderer) stampPageDecorations(sections []docx.Section, sectionPageStar
 
 		if len(hdr) > 0 {
 			headerY := r.marT * 0.35
+			if sec.HeaderTwips != nil {
+				headerY = twipsToPt(*sec.HeaderTwips)
+			}
 			if err := r.drawAt(hdr, r.marL, headerY, r.contentW); err != nil {
 				r.fields = savedFields
 				return err
@@ -161,6 +182,9 @@ func (r *renderer) stampPageDecorations(sections []docx.Section, sectionPageStar
 		}
 		if len(ftr) > 0 {
 			footerY := r.pageH - r.marB + 6
+			if sec.FooterTwips != nil {
+				footerY = r.pageH - twipsToPt(*sec.FooterTwips) - r.measureBlocks(ftr)
+			}
 			if err := r.drawAt(ftr, r.marL, footerY, r.contentW); err != nil {
 				r.fields = savedFields
 				return err
@@ -183,10 +207,10 @@ func (r *renderer) measureBlocks(blocks []docx.Block) float64 {
 		r.lineHeight = savedLine
 		r.pendingFootnotes = savedFootnotes
 	}()
-	for _, b := range blocks {
+	for i, b := range blocks {
 		switch v := b.(type) {
 		case docx.Paragraph:
-			total += r.measureParagraph(v)
+			total += r.measureParagraph(paragraphSpacing(blocks, i, v))
 		case docx.Table:
 			total += r.measureTable(v)
 		}
@@ -214,6 +238,7 @@ func (r *renderer) measureParagraph(p docx.Paragraph) float64 {
 	}
 	h := p.SpacingBefore + p.SpacingAfter
 	lineW := 0.0
+	anchoredHeight := 0.0
 	lineH := r.applyLineHeight(r.opts.DefaultFontSize * 1.2)
 	hadAny := false
 	flush := func() {
@@ -223,7 +248,10 @@ func (r *renderer) measureParagraph(p docx.Paragraph) float64 {
 		hadAny = false
 	}
 	for _, a := range atoms {
-		if a.kind == atomBookmark {
+		if a.anchored && (a.anchorWrap == "square" || a.anchorWrap == "tight") {
+			anchoredHeight = max(anchoredHeight, a.anchorOffsetYPt+a.height)
+		}
+		if a.kind == atomBookmark || a.anchored && a.anchorWrap != "topAndBottom" {
 			continue
 		}
 		if a.kind == atomBreak || a.kind == atomPageBreak {
@@ -239,6 +267,9 @@ func (r *renderer) measureParagraph(p docx.Paragraph) float64 {
 		}
 		lineW += a.width
 		scaled := r.applyLineHeight(ah)
+		if a.kind == atomImage {
+			scaled = r.lineHeightWithPicture(ah, ah)
+		}
 		if scaled > lineH {
 			lineH = scaled
 		}
@@ -247,7 +278,7 @@ func (r *renderer) measureParagraph(p docx.Paragraph) float64 {
 	if hadAny || lineW > 0 || len(atoms) == 0 {
 		h += lineH
 	}
-	return h
+	return max(h, anchoredHeight)
 }
 
 // measureTable estimates a table's rendered height.
@@ -304,16 +335,19 @@ func (r *renderer) drawAt(blocks []docx.Block, x, y, w float64) error {
 	r.marL = x
 	r.contentW = w
 	r.noPageBreak = true
+	savedBand := r.floatBand
+	r.floatBand = nil
+	defer func() { r.floatBand = savedBand }()
 	defer func() {
 		r.cursorY = savedY
 		r.marL = savedMarL
 		r.contentW = savedContentW
 		r.noPageBreak = savedNoBreak
 	}()
-	for _, b := range blocks {
+	for i, b := range blocks {
 		switch v := b.(type) {
 		case docx.Paragraph:
-			if err := r.drawParagraph(v); err != nil {
+			if err := r.drawParagraph(paragraphSpacing(blocks, i, v)); err != nil {
 				return err
 			}
 		case docx.Table:
@@ -434,6 +468,12 @@ func (r *renderer) emptyParagraphLineHeight(p docx.Paragraph) float64 {
 // snap the result UP to a multiple of that pitch so consecutive lines
 // land on the CJK grid (Word's "line grid" feature).
 func (r *renderer) applyLineHeight(natural float64) float64 {
+	return r.lineHeightWithPicture(natural, 0)
+}
+
+// A multiple like 1.15 scales the line's text. An inline drawing already
+// has a physical height, so the multiple must not enlarge that height.
+func (r *renderer) lineHeightWithPicture(natural, picture float64) float64 {
 	var h float64
 	switch r.lineHeight.Rule {
 	case "exact":
@@ -451,6 +491,9 @@ func (r *renderer) applyLineHeight(natural float64) float64 {
 	case "auto":
 		if r.lineHeight.Mul > 0 {
 			h = natural * r.lineHeight.Mul
+			if picture >= natural {
+				h = picture
+			}
 		} else {
 			h = natural
 		}
@@ -802,13 +845,7 @@ func (r *renderer) appendSectionEndnotes(sec docx.Section, secIdx int) error {
 		if lbl, ok := r.endnoteLabels[id]; ok && lbl != "" {
 			label = lbl
 		}
-		marker := docx.Paragraph{
-			Runs: []docx.Run{{Text: label + ". ", Props: docx.RunProps{Bold: true}}},
-		}
-		if err := r.drawParagraph(marker); err != nil {
-			return err
-		}
-		for _, b := range r.doc.Endnotes[id] {
+		for _, b := range noteBlocks(r.doc.Endnotes[id], label) {
 			switch v := b.(type) {
 			case docx.Paragraph:
 				if err := r.drawParagraph(v); err != nil {
@@ -856,13 +893,7 @@ func (r *renderer) appendNotesSection(notes map[string][]docx.Block, title strin
 		} else if lbl, ok := r.endnoteLabels[id]; ok && lbl != "" {
 			label = lbl
 		}
-		marker := docx.Paragraph{
-			Runs: []docx.Run{{Text: label + ". ", Props: docx.RunProps{Bold: true}}},
-		}
-		if err := r.drawParagraph(marker); err != nil {
-			return err
-		}
-		for _, b := range notes[id] {
+		for _, b := range noteBlocks(notes[id], label) {
 			switch v := b.(type) {
 			case docx.Paragraph:
 				if err := r.drawParagraph(v); err != nil {
@@ -1282,6 +1313,31 @@ func (r *renderer) applyColumn(idx int) {
 	r.contentW = r.colW
 }
 
+// Substitute the in-body marker without modifying the parsed document,
+// which can be reused for later renders with different note settings.
+func noteBlocks(blocks []docx.Block, label string) []docx.Block {
+	out := make([]docx.Block, 0, len(blocks)+1)
+	marked := false
+	for _, b := range blocks {
+		if p, ok := b.(docx.Paragraph); ok {
+			p.Runs = append([]docx.Run(nil), p.Runs...)
+			for k := range p.Runs {
+				if p.Runs[k].NoteMark {
+					p.Runs[k].Text = label
+					marked = true
+				}
+			}
+			b = p
+		}
+		out = append(out, b)
+	}
+	if marked {
+		return out
+	}
+	marker := docx.Paragraph{Runs: []docx.Run{{Text: label + ". ", Props: docx.RunProps{Bold: true}}}}
+	return append([]docx.Block{marker}, out...)
+}
+
 // drawFootnotesAtBottom emits pendingFootnotes immediately above the bottom
 // margin, with a thin separator rule.
 func (r *renderer) drawFootnotesAtBottom() {
@@ -1349,15 +1405,8 @@ func (r *renderer) drawFootnotesAtBottom() {
 				label = lbl
 			}
 		}
-		marker := docx.Paragraph{
-			Runs: []docx.Run{{
-				Text: label + ". ", Props: docx.RunProps{Bold: true, FontSize: 9},
-			}},
-		}
-		logErr("marker "+pn.id, r.drawParagraph(marker))
-		for _, b := range blocks {
-			switch v := b.(type) {
-			case docx.Paragraph:
+		for _, b := range noteBlocks(blocks, label) {
+			if v, ok := b.(docx.Paragraph); ok {
 				for k := range v.Runs {
 					if v.Runs[k].Props.FontSize == 0 {
 						v.Runs[k].Props.FontSize = 9

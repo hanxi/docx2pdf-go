@@ -76,6 +76,17 @@ use, without external runtimes.
 go get github.com/hanxi/docx2pdf-go
 ```
 
+For metafiles, populate `Options.VectorImages` only with single-page PDFs
+produced by a trusted decoder. Keys are paths relative to the Word part
+directory, such as `media/image1.emf`. Body, header and footer drawings
+resolve image references against their own relationship files. Never pass
+raw bytes from an untrusted document as PDF templates.
+
+For CJK text, `Options.ResolveFallbackBold` can supply the TrueType bytes
+of a bold companion to `FontFallback`. The renderer requests it only for
+bold text missing from the selected face. If the bold companion lacks a
+character, that character keeps the regular fallback.
+
 **1. File paths — the simplest case.** Empty Options auto-detects a
 system font; pass `FontRegular` for reproducible output.
 
@@ -304,6 +315,8 @@ docker run --rm -v "$PWD":/work \
 | Alignment: left / center / right / justify | ✅ |
 | Indent: left / first-line / hanging | ✅ |
 | Line spacing (single / 1.5x / double / exact / atLeast) | ✅ |
+| Automatic paragraph spacing and adjacent items in the same list | ✅ |
+| Paragraph shading (`w:shd`) for clear and solid fills. Patterned fills use the background color. | ⚠️ |
 | Tab stops + tab leaders (dot / hyphen / underscore) | ✅ |
 | Drop caps (`w:framePr w:dropCap`) | ✅ |
 | Multi-column layout (`w:cols`) | ✅ |
@@ -365,7 +378,7 @@ docker run --rm -v "$PWD":/work \
 | Floating frames (`w:framePr`) — anchored correctly; body text does **not** wrap around | ⚠️ |
 | RTL (Hebrew / Arabic) — UAX#9 paragraph-level bidi reordering for mixed-direction text + Arabic letter shaping (Initial / Medial / Final / Isolated forms via Arabic Presentation Forms-B) | ✅ |
 | OLE / embedded objects — emit `[Embedded object]` placeholder | ⚠️ |
-| EMF / WMF vector images — detected with intrinsic dimensions extracted from the file header; rendered as a labeled placeholder box at the original aspect ratio (no rasterization of vector contents) | ⚠️ |
+| EMF / WMF vector images | ⚠️ A caller can supply a decoded single-page PDF in `Options.VectorImages` for a drawing with explicit dimensions. Unsupported images otherwise retain a labeled placeholder. |
 | SVG image fills (`a:svgBlip`) — fallback raster blip is used when present, SVG itself is skipped | ❌ |
 | SmartArt — uses Word's pre-rendered drawing part when present; otherwise synthesizes a layout based on the diagram's `layoutDef`: cycle / hierarchy / pyramid / list / matrix / radial / process | ✅ |
 | Cell text rotation (`w:textDirection` = `tbRl` / `btLr` / `lrTbV` / `tbRlV` / `tbLrV`) | ✅ |

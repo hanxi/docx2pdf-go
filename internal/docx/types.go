@@ -12,9 +12,10 @@ import (
 
 // Document is the top-level parsed result of a .docx file.
 type Document struct {
-	Body      []Block
-	Images    map[string]image.Image // keyed by rId (relationship id)
-	Hyperlink map[string]string      // rId → external URL (from rels, TargetMode=External)
+	mediaPrefix string // scopes header and footer rIds to their own part
+	Body        []Block
+	Images      map[string]image.Image // keyed by rId (relationship id)
+	Hyperlink   map[string]string      // rId → external URL (from rels, TargetMode=External)
 	// RelTargets is rId → internal package target (e.g.
 	// "subDocument/sub1.docx", "media/image1.png"). Populated for
 	// every non-external relationship so callers can resolve referents
@@ -537,9 +538,11 @@ type HeadingPair struct {
 // Office writes spacing-after=8pt, line=1.08 here so unstyled paragraphs
 // inherit the "Office 2010+ defaults" look.
 type ParaDefaults struct {
-	SpacingBefore float64
-	SpacingAfter  float64
-	LineHeight    LineHeight
+	Shading               string
+	AutoBefore, AutoAfter bool
+	SpacingBefore         float64
+	SpacingAfter          float64
+	LineHeight            LineHeight
 }
 
 // PageNumberType encodes w:pgNumType: starting value + numeric format.
@@ -615,26 +618,27 @@ type Section struct {
 	//   nextColumn → advance to next column when columns are active;
 	//                otherwise fall back to a normal page break
 	//   nextPage (default) → start on a new page
-	Type              string
-	Blocks            []Block
-	PageSize          PageSize
-	Margins           Margins
-	HeaderBlocks      []Block // default header
-	FooterBlocks      []Block // default footer
-	HeaderFirstBlocks []Block // first-page header (when TitlePg=true)
-	FooterFirstBlocks []Block
-	HeaderEvenBlocks  []Block // even-page header (when EvenAndOddHeaders=true)
-	FooterEvenBlocks  []Block
-	TitlePg           bool // honor HeaderFirstBlocks / FooterFirstBlocks on page 1
-	EvenAndOddHeaders bool // honor *Even* blocks on even pages
-	PageNumber        PageNumberType
-	Borders           PageBorders   // page-perimeter frame
-	BackgroundColor   string        // w:background w:color (hex)
-	MirrorMargins     bool          // mirror left/right on facing pages
-	GutterTwips       int           // additional inside margin (binding)
-	LineNumbering     LineNumbering // w:lnNumType
-	Columns           int           // w:cols w:num (1 = no columns)
-	ColumnSpaceTwips  int           // w:cols w:space between columns
+	Type                     string
+	Blocks                   []Block
+	PageSize                 PageSize
+	Margins                  Margins
+	HeaderBlocks             []Block // default header
+	FooterBlocks             []Block // default footer
+	HeaderFirstBlocks        []Block // first-page header (when TitlePg=true)
+	FooterFirstBlocks        []Block
+	HeaderEvenBlocks         []Block // even-page header (when EvenAndOddHeaders=true)
+	FooterEvenBlocks         []Block
+	TitlePg                  bool // honor HeaderFirstBlocks / FooterFirstBlocks on page 1
+	EvenAndOddHeaders        bool // honor *Even* blocks on even pages
+	PageNumber               PageNumberType
+	Borders                  PageBorders   // page-perimeter frame
+	BackgroundColor          string        // w:background w:color (hex)
+	MirrorMargins            bool          // mirror left/right on facing pages
+	HeaderTwips, FooterTwips *int          // distances from page edges when explicitly set
+	GutterTwips              int           // additional inside margin (binding)
+	LineNumbering            LineNumbering // w:lnNumType
+	Columns                  int           // w:cols w:num (1 = no columns)
+	ColumnSpaceTwips         int           // w:cols w:space between columns
 	// ColumnSeparator is w:cols w:sep — when true, the renderer draws a
 	// thin vertical rule between adjacent columns.
 	ColumnSeparator bool
@@ -711,16 +715,19 @@ type NoteConfig struct {
 // `basedOn` chains are resolved at load time so consumers never have to walk
 // the inheritance graph themselves.
 type ParagraphStyle struct {
-	ID               string
-	BasedOn          string
-	Run              RunProps
-	Alignment        Alignment
-	HasAlignment     bool // discriminates AlignLeft default from explicit-left
-	SpacingBefore    float64
-	SpacingAfter     float64
-	HasSpacingBefore bool
-	HasSpacingAfter  bool
-	LineHeight       LineHeight
+	Shading               string
+	HasShading            bool
+	AutoBefore, AutoAfter *bool
+	ID                    string
+	BasedOn               string
+	Run                   RunProps
+	Alignment             Alignment
+	HasAlignment          bool // discriminates AlignLeft default from explicit-left
+	SpacingBefore         float64
+	SpacingAfter          float64
+	HasSpacingBefore      bool
+	HasSpacingAfter       bool
+	LineHeight            LineHeight
 	// LinkedCharStyle is w:link — when a paragraph style is "linked" to a
 	// character style, applying the paragraph style should auto-apply the
 	// linked character style to every run that doesn't otherwise override.
@@ -772,9 +779,11 @@ type Block interface{ isBlock() }
 
 // Paragraph is a w:p element.
 type Paragraph struct {
-	Runs      []Run
-	Mark      RunProps // formatting of the paragraph mark, used for empty lines
-	Alignment Alignment
+	Shading               string // RGB background behind the paragraph, separate from run shading.
+	AutoBefore, AutoAfter bool   // automatic space collapses between consecutive items of one list
+	Runs                  []Run
+	Mark                  RunProps // formatting of the paragraph mark, used for empty lines
+	Alignment             Alignment
 	// SpacingBefore / SpacingAfter are extra vertical space in points.
 	SpacingBefore float64
 	SpacingAfter  float64
@@ -994,6 +1003,7 @@ type Run struct {
 	// reference site. The visible Text is still drawn (typically as a
 	// superscript marker); the renderer also queues the corresponding note
 	// body for the current page's bottom area.
+	NoteMark   bool // w:footnoteRef or w:endnoteRef in the note body
 	FootnoteID string
 	// CustomRefMark, when non-empty, is the literal mark (e.g. "*", "†")
 	// the author supplied for this footnote/endnote reference site via
@@ -1277,15 +1287,17 @@ type ChartErrBars struct {
 
 // VMLShape captures the rendering knobs of a legacy VML primitive.
 type VMLShape struct {
-	Kind           string // "rect", "roundrect", "oval", "line", "polyline", "group", or a DrawingML prstGeom name
-	WidthPt        float64
-	HeightPt       float64
-	FillColor      string
-	StrokeColor    string
-	StrokeWeightPt float64
-	Points         string // for v:polyline
-	CornerArc      float64
-	TextBox        string
+	Absolute             bool
+	RelativeH, RelativeV string // Office VML page or margin positioning references
+	Kind                 string // "rect", "roundrect", "oval", "line", "polyline", "group", or a DrawingML prstGeom name
+	WidthPt              float64
+	HeightPt             float64
+	FillColor            string
+	StrokeColor          string
+	StrokeWeightPt       float64
+	Points               string // for v:polyline
+	CornerArc            float64
+	TextBox              string
 	// TextBoxBlocks, when non-nil, holds the parsed paragraph/table tree
 	// from the shape's <w:txbxContent>. The renderer prefers this over
 	// TextBox when present so bold/italic/lists/nested-tables inside the
@@ -1575,6 +1587,10 @@ type RunProps struct {
 	// ThemeFontRole is "majorAscii", "minorAscii", "majorEastAsia", ... .
 	// Resolved at draw time via Document.Theme.Fonts.
 	ThemeFontRole string
+	// w:rFonts can specify separate faces for Latin and East Asian text
+	// within the same run. The two slots inherit independently.
+	EastAsiaFontFamily    string
+	EastAsiaThemeFontRole string
 	// LetterSpacingPt widens every glyph's advance by this many points
 	// (w:spacing in rPr — Word stores 1/20 pt; we convert).
 	LetterSpacingPt float64
