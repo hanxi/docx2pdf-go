@@ -3,7 +3,7 @@ package render
 import (
 	"testing"
 
-	"github.com/bobyeoh/docx2pdf-go/internal/docx"
+	"github.com/hanxi/docx2pdf-go/internal/docx"
 )
 
 func TestApplyRevisionPolicy_AcceptDrops(t *testing.T) {

@@ -3,7 +3,7 @@ package render
 import (
 	"hash/fnv"
 
-	"github.com/bobyeoh/docx2pdf-go/internal/docx"
+	"github.com/hanxi/docx2pdf-go/internal/docx"
 )
 
 // applyRevisionPolicy filters or decorates runs based on Options.ShowRevisions.

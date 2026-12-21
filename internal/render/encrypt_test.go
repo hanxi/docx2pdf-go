@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/bobyeoh/docx2pdf-go/internal/docx"
+	"github.com/hanxi/docx2pdf-go/internal/docx"
 )
 
 func TestPDFEncryption(t *testing.T) {

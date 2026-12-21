@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bobyeoh/docx2pdf-go/internal/convert"
+	"github.com/hanxi/docx2pdf-go/internal/convert"
 )
 
 // TestComprehensiveScenario is the full-stack integration test: it builds

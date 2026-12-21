@@ -1,8 +1,10 @@
 # docx2pdf-go
 
-[![test](https://github.com/bobyeoh/docx2pdf-go/actions/workflows/test.yml/badge.svg)](https://github.com/bobyeoh/docx2pdf-go/actions/workflows/test.yml)
-[![Go Reference](https://pkg.go.dev/badge/github.com/bobyeoh/docx2pdf-go.svg)](https://pkg.go.dev/github.com/bobyeoh/docx2pdf-go)
-[![Go Report Card](https://goreportcard.com/badge/github.com/bobyeoh/docx2pdf-go)](https://goreportcard.com/report/github.com/bobyeoh/docx2pdf-go)
+CUPS Web maintains this fork of [bobyeoh/docx2pdf-go](https://github.com/bobyeoh/docx2pdf-go).
+
+[![test](https://github.com/hanxi/docx2pdf-go/actions/workflows/test.yml/badge.svg)](https://github.com/hanxi/docx2pdf-go/actions/workflows/test.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/hanxi/docx2pdf-go.svg)](https://pkg.go.dev/github.com/hanxi/docx2pdf-go)
+[![Go Report Card](https://goreportcard.com/badge/github.com/hanxi/docx2pdf-go)](https://goreportcard.com/report/github.com/hanxi/docx2pdf-go)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 > Pure-Go library and CLI that converts Microsoft Word `.docx` files to PDF.
@@ -10,7 +12,7 @@
 > and a `go get`-able package.
 
 ```go
-import docx2pdf "github.com/bobyeoh/docx2pdf-go"
+import docx2pdf "github.com/hanxi/docx2pdf-go"
 
 // Simplest call — picks up a common system font automatically
 // (Arial / Helvetica on macOS, DejaVu / Liberation / Noto on Linux).
@@ -71,14 +73,14 @@ use, without external runtimes.
 ### As a library
 
 ```bash
-go get github.com/bobyeoh/docx2pdf-go
+go get github.com/hanxi/docx2pdf-go
 ```
 
 **1. File paths — the simplest case.** Empty Options auto-detects a
 system font; pass `FontRegular` for reproducible output.
 
 ```go
-import docx2pdf "github.com/bobyeoh/docx2pdf-go"
+import docx2pdf "github.com/hanxi/docx2pdf-go"
 
 func writeReport() error {
     return docx2pdf.Convert("in.docx", "out.pdf", docx2pdf.Options{})
@@ -93,7 +95,7 @@ import (
     "io"
     "net/http"
 
-    docx2pdf "github.com/bobyeoh/docx2pdf-go"
+    docx2pdf "github.com/hanxi/docx2pdf-go"
 )
 
 func handle(w http.ResponseWriter, r *http.Request) {
@@ -128,10 +130,10 @@ return docx2pdf.Render(doc, "out.pdf", docx2pdf.Options{})
 ```bash
 # From source (Go 1.26+). Drops a single static binary into $GOBIN /
 # $GOPATH/bin — make sure that's on your $PATH.
-go install github.com/bobyeoh/docx2pdf-go/cmd/docx2pdf@latest
+go install github.com/hanxi/docx2pdf-go/cmd/docx2pdf@latest
 
 # Or build locally from a checkout — useful for cross-compiling.
-git clone https://github.com/bobyeoh/docx2pdf-go.git
+git clone https://github.com/hanxi/docx2pdf-go.git
 cd docx2pdf-go
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o docx2pdf ./cmd/docx2pdf
 ```

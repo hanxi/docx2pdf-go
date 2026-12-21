@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	docx2pdf "github.com/bobyeoh/docx2pdf-go"
+	docx2pdf "github.com/hanxi/docx2pdf-go"
 )
 
 // TestContextCancel confirms ConvertContext returns ctx.Err() when canceled

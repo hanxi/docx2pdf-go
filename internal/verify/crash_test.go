@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/bobyeoh/docx2pdf-go/internal/docx"
+	"github.com/hanxi/docx2pdf-go/internal/docx"
 )
 
 // combinedOutput is a tiny shim so the test file can compile without pulling

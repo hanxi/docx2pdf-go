@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	docx2pdf "github.com/bobyeoh/docx2pdf-go"
+	docx2pdf "github.com/hanxi/docx2pdf-go"
 )
 
 // TestIntegrationKitchenSink builds one large docx that exercises a wide

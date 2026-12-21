@@ -5,7 +5,7 @@ import (
 	"math"
 	"strings"
 
-	"github.com/bobyeoh/docx2pdf-go/internal/docx"
+	"github.com/hanxi/docx2pdf-go/internal/docx"
 )
 
 // atom is one breakable unit on a line.

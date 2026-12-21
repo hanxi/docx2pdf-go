@@ -5,7 +5,7 @@ import (
 	"image/color"
 	"testing"
 
-	"github.com/bobyeoh/docx2pdf-go/internal/docx"
+	"github.com/hanxi/docx2pdf-go/internal/docx"
 )
 
 // helper: make a tiny gradient image so we can check transforms.

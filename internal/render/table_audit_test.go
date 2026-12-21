@@ -3,7 +3,7 @@ package render
 import (
 	"testing"
 
-	"github.com/bobyeoh/docx2pdf-go/internal/docx"
+	"github.com/hanxi/docx2pdf-go/internal/docx"
 )
 
 // TestRowHeight_AutoIgnoresHint validates the new w:trHeight hRule="auto"

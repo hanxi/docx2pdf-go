@@ -8,7 +8,7 @@ import (
 	"image/png"
 	"strconv"
 
-	"github.com/bobyeoh/docx2pdf-go/internal/docx"
+	"github.com/hanxi/docx2pdf-go/internal/docx"
 	"github.com/signintech/gopdf"
 )
 

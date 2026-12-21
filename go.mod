@@ -1,4 +1,4 @@
-module github.com/bobyeoh/docx2pdf-go
+module github.com/hanxi/docx2pdf-go
 
 go 1.26.1
 

@@ -1,7 +1,7 @@
 package render
 
 import (
-	"github.com/bobyeoh/docx2pdf-go/internal/docx"
+	"github.com/hanxi/docx2pdf-go/internal/docx"
 )
 
 // math2d lays out a MathNode tree on the PDF canvas as a 2D expression.

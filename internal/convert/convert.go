@@ -11,8 +11,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/bobyeoh/docx2pdf-go/internal/docx"
-	"github.com/bobyeoh/docx2pdf-go/internal/render"
+	"github.com/hanxi/docx2pdf-go/internal/docx"
+	"github.com/hanxi/docx2pdf-go/internal/render"
 )
 
 type Options = render.Options

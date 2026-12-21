@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bobyeoh/docx2pdf-go/internal/docx"
+	"github.com/hanxi/docx2pdf-go/internal/docx"
 )
 
 // TestRenderWriter_NoFont covers the system-font auto-detection path.

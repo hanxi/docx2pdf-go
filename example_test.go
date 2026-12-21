@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/bobyeoh/docx2pdf-go"
+	"github.com/hanxi/docx2pdf-go"
 )
 
 // helper used by the smoke + example tests: build a one-paragraph docx

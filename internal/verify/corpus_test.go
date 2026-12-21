@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/bobyeoh/docx2pdf-go/internal/convert"
+	"github.com/hanxi/docx2pdf-go/internal/convert"
 )
 
 // TestRealWorldCorpus runs the docx2pdf binary over real Word documents

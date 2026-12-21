@@ -5,7 +5,7 @@ Thanks for the interest! Issues and pull requests are welcome.
 ## Quick start
 
 ```bash
-git clone https://github.com/bobyeoh/docx2pdf-go.git
+git clone https://github.com/hanxi/docx2pdf-go.git
 cd docx2pdf-go
 go test ./...
 ```

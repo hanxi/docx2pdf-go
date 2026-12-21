@@ -1,6 +1,6 @@
 package render
 
-import "github.com/bobyeoh/docx2pdf-go/internal/docx"
+import "github.com/hanxi/docx2pdf-go/internal/docx"
 
 // columnRect is one column's horizontal placement: starting X and body
 // width in points. Used by unequal-width multi-column sections.

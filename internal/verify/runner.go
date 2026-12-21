@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bobyeoh/docx2pdf-go/internal/convert"
+	"github.com/hanxi/docx2pdf-go/internal/convert"
 )
 
 // verifyCase is one feature-level test in the harness.

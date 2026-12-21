@@ -1,5 +1,5 @@
 // Package docx2pdf is a pure-Go library that converts Microsoft Word .docx
-// files to PDF. It is the public surface of github.com/bobyeoh/docx2pdf-go;
+// files to PDF. It is the public surface of github.com/hanxi/docx2pdf-go;
 // the internal packages remain unexported so we can refactor them freely
 // without breaking importers.
 //
@@ -40,9 +40,9 @@ import (
 	"context"
 	"io"
 
-	"github.com/bobyeoh/docx2pdf-go/internal/convert"
-	"github.com/bobyeoh/docx2pdf-go/internal/docx"
-	"github.com/bobyeoh/docx2pdf-go/internal/render"
+	"github.com/hanxi/docx2pdf-go/internal/convert"
+	"github.com/hanxi/docx2pdf-go/internal/docx"
+	"github.com/hanxi/docx2pdf-go/internal/render"
 )
 
 // Options controls font selection, page numbering, and verbose tracing.

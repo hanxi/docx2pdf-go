@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bobyeoh/docx2pdf-go/internal/docx"
+	"github.com/hanxi/docx2pdf-go/internal/docx"
 )
 
 func timeFromYMD(y, m, d, hh, mm, ss int) time.Time {
