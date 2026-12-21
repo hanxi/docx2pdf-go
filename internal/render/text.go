@@ -4,6 +4,8 @@ import (
 	"image"
 	"math"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/hanxi/docx2pdf-go/internal/docx"
 )
@@ -606,7 +608,7 @@ func (r *renderer) runsToAtoms(runs []docx.Run) []atom {
 			bufFamily = ""
 		}
 		text := transformText(run.Text, run.Props)
-		for _, rn := range text {
+		for index, rn := range text {
 			switch {
 			case rn == '\n':
 				flushBuf()
@@ -660,6 +662,9 @@ func (r *renderer) runsToAtoms(runs []docx.Run) []atom {
 				})
 			default:
 				fam := r.chooseFamily(rn, run.Props)
+				if r.fonts[symbolFamily] && isLatinQuote(text, index, rn) {
+					fam = r.proportionalQuoteFamily(fam, rn)
+				}
 				if buf.Len() > 0 && fam != bufFamily {
 					flushBuf()
 				}
@@ -1459,7 +1464,23 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment) error {
 			lineMaxH = h
 		}
 	}
+	// A terminal page break has already flushed the preceding line and
+	// moved the cursor. The next page starts without a synthetic empty line.
+	if len(atoms) > 0 && atoms[len(atoms)-1].kind == atomPageBreak {
+		return nil
+	}
 	return flush(true)
+}
+
+func isLatinQuote(text string, index int, quote rune) bool {
+	switch quote {
+	case '‘', '’', '“', '”':
+		before, _ := utf8.DecodeLastRuneInString(text[:index])
+		after, _ := utf8.DecodeRuneInString(text[index+utf8.RuneLen(quote):])
+		return !isCJK(before) && !isCJK(after) &&
+			(unicode.Is(unicode.Latin, before) || unicode.Is(unicode.Latin, after))
+	}
+	return false
 }
 
 // isKinsokuNoStart reports whether the atom's leading rune is a CJK

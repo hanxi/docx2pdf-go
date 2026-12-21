@@ -4,7 +4,34 @@ import (
 	"testing"
 
 	"github.com/hanxi/docx2pdf-go/internal/docx"
+	"github.com/signintech/gopdf"
 )
+
+func TestTerminalPageBreakLeavesCursorAtTopMargin(t *testing.T) {
+	const margin = 72
+	pdf := &gopdf.GoPdf{}
+	pdf.Start(gopdf.Config{PageSize: *gopdf.PageSizeA4})
+	r := renderer{
+		pdf: pdf, doc: &docx.Document{},
+		opts:  Options{DefaultFontSize: 11},
+		pageW: gopdf.PageSizeA4.W, pageH: gopdf.PageSizeA4.H,
+		marT: margin, marB: margin, contentW: gopdf.PageSizeA4.W - 2*margin,
+	}
+	r.newPage()
+	p := docx.Paragraph{
+		Runs:         []docx.Run{{IsBreak: true, Text: "\f"}},
+		SpacingAfter: 10,
+	}
+	if err := r.drawParagraph(p); err != nil {
+		t.Fatal(err)
+	}
+	if pages := pdf.GetNumberOfPages(); pages != 2 {
+		t.Errorf("got %d pages, want 2", pages)
+	}
+	if r.cursorY != margin {
+		t.Errorf("cursor after page break = %g, want top margin %g", r.cursorY, float64(margin))
+	}
+}
 
 func TestIsHeadingStyle(t *testing.T) {
 	cases := []struct {

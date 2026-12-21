@@ -592,6 +592,28 @@ func (r *renderer) chooseFamily(rn rune, p docx.RunProps) string {
 	return r.selectFont(p)
 }
 
+// Retain the Unicode quote and the run's own font whenever it has a
+// proportional glyph. A CJK font can supply a full-em quote even inside
+// a Latin word, where the symbol face provides suitable metrics.
+func (r *renderer) proportionalQuoteFamily(family string, quote rune) string {
+	const em = 1000
+	if r.pdf.SetFont(family, "", em) != nil {
+		return family
+	}
+	_ = r.pdf.SetCharSpacing(0)
+	width, err := r.pdf.MeasureTextWidth(string(quote))
+	if err != nil || width < em || r.pdf.SetFont(symbolFamily, "", em) != nil {
+		return family
+	}
+	present, err := r.pdf.IsCurrFontContainGlyph(quote)
+	if err == nil && present {
+		if width, err := r.pdf.MeasureTextWidth(string(quote)); err == nil && width > 0 && width < em {
+			return symbolFamily
+		}
+	}
+	return family
+}
+
 // isPUA reports whether a rune sits in a Unicode Private Use Area.
 // These ranges aren't covered by any standard font and are commonly
 // used for vendor-specific glyphs, custom logos, or EUDC entries.

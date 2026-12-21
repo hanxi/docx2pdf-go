@@ -278,7 +278,9 @@ func (r *renderer) drawParagraph(p docx.Paragraph) error {
 		})
 	}
 
-	if p.SpacingAfter > 0 {
+	// Spacing after a paragraph that ends with a hard break belongs to
+	// the preceding page. It must not offset the next page's first line.
+	if p.SpacingAfter > 0 && (len(atoms) == 0 || atoms[len(atoms)-1].kind != atomPageBreak) {
 		r.cursorY += p.SpacingAfter
 	}
 	r.prevStyleID = p.StyleID
