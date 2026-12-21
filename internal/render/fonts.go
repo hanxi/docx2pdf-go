@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/hanxi/docx2pdf-go/internal/docx"
+	"golang.org/x/image/font/sfnt"
 )
 
 const (
@@ -104,6 +105,9 @@ func (r *renderer) selectFont(p docx.RunProps) string {
 	if fam := r.resolveEmbedded(p); fam != "" {
 		return fam
 	}
+	if fam := r.resolveNamed(p); fam != "" {
+		return fam
+	}
 	if isMajorThemeRole(p.ThemeFontRole) && r.fonts[headingFamily] {
 		return headingFamily
 	}
@@ -114,6 +118,45 @@ func (r *renderer) selectFont(p docx.RunProps) string {
 		return italicFamily
 	}
 	return defaultFamily
+}
+
+type namedFontKey struct {
+	family       string
+	bold, italic bool
+}
+
+func (r *renderer) resolveNamed(p docx.RunProps) string {
+	if r.opts.ResolveFont == nil {
+		return ""
+	}
+	name := p.FontFamily
+	if name == "" {
+		name = r.doc.Theme.Fonts[p.ThemeFontRole]
+	}
+	if name = strings.ToLower(strings.TrimSpace(name)); name == "" {
+		return ""
+	}
+	key := namedFontKey{name, p.Bold, p.Italic}
+	if r.namedFonts == nil {
+		r.namedFonts = make(map[namedFontKey]string)
+		r.namedCoverage = make(map[string]*sfnt.Font)
+	}
+	if family, ok := r.namedFonts[key]; ok {
+		return family
+	}
+	family := ""
+	if data := r.opts.ResolveFont(name, p.Bold, p.Italic); len(data) > 0 {
+		if font, err := sfnt.Parse(data); err == nil {
+			candidate := fmt.Sprintf("doc-name-%d", len(r.namedCoverage))
+			if err := r.pdf.AddTTFFontData(candidate, data); err == nil {
+				family = candidate
+				r.fonts[family] = true
+				r.namedCoverage[family] = font
+			}
+		}
+	}
+	r.namedFonts[key] = family
+	return family
 }
 
 // registerEmbeddedFonts iterates deobfuscated fonts from fontTable.xml
@@ -575,9 +618,6 @@ func (r *renderer) chooseFamily(rn rune, p docx.RunProps) string {
 			return fallbackFamily
 		}
 	}
-	if r.fonts[fallbackFamily] && isCJK(rn) {
-		return fallbackFamily
-	}
 	// Private Use Area (E000-F8FF / F0000-10FFFF) holds EUDC characters
 	// — GB18030 user-defined codepoints, Apple Last Resort, vendor logo
 	// fonts, etc. The chosen face for an EUDC rune is almost never the
@@ -589,7 +629,19 @@ func (r *renderer) chooseFamily(rn rune, p docx.RunProps) string {
 			return fallbackFamily
 		}
 	}
-	return r.selectFont(p)
+	family := r.selectFont(p)
+	if face, ok := r.namedCoverage[family]; ok {
+		if glyph, err := face.GlyphIndex(nil, rn); err == nil && glyph != 0 {
+			return family
+		}
+		if r.fonts[fallbackFamily] {
+			return fallbackFamily
+		}
+	}
+	if r.fonts[fallbackFamily] && isCJK(rn) {
+		return fallbackFamily
+	}
+	return family
 }
 
 // Retain the Unicode quote and the run's own font whenever it has a

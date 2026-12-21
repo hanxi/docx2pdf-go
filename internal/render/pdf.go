@@ -29,6 +29,7 @@ import (
 
 	"github.com/hanxi/docx2pdf-go/internal/docx"
 	"github.com/signintech/gopdf"
+	"golang.org/x/image/font/sfnt"
 )
 
 // Options controls font selection, page numbering, fields, and tracing.
@@ -89,6 +90,10 @@ type Options struct {
 	// ballot-box family (☐ ☒ ☑) Word's content-control checkbox SDTs
 	// emit. Resolved from $DOCX2PDF_FONT_SYMBOL when empty.
 	FontSymbol string
+	// ResolveFont supplies a TrueType face by document family and style.
+	// Embedded document faces take priority. A nil result uses the default
+	// renderer fonts. Returned bytes must stay immutable during rendering.
+	ResolveFont func(family string, bold, italic bool) []byte
 	// DefaultFontSize is the size in points used when the document does
 	// not specify one. Word's default is 11pt.
 	DefaultFontSize float64
@@ -712,20 +717,22 @@ func RenderWriter(doc *docx.Document, w io.Writer, opts Options) error {
 // renderer carries the drawing state through one Render call. Methods on
 // renderer live in the topic-specific files (page.go, paragraph.go, ...).
 type renderer struct {
-	pdf         *gopdf.GoPdf
-	doc         *docx.Document
-	opts        Options
-	pageW       float64
-	pageH       float64
-	marL        float64
-	marR        float64
-	marT        float64
-	marB        float64
-	contentW    float64
-	cursorY     float64
-	fonts       map[string]bool     // registered font names
-	counters    map[int]map[int]int // numId → level → next counter value
-	noPageBreak bool                // when true, ensureRoom never adds pages
+	pdf           *gopdf.GoPdf
+	doc           *docx.Document
+	opts          Options
+	pageW         float64
+	pageH         float64
+	marL          float64
+	marR          float64
+	marT          float64
+	marB          float64
+	contentW      float64
+	cursorY       float64
+	fonts         map[string]bool // registered font names
+	namedFonts    map[namedFontKey]string
+	namedCoverage map[string]*sfnt.Font
+	counters      map[int]map[int]int // numId → level → next counter value
+	noPageBreak   bool                // when true, ensureRoom never adds pages
 	// nextBlockMinHeight is the estimated minimum height (in points) of
 	// the block that will be drawn immediately after the current one.
 	// Set by the caller before drawParagraph when a keepNext paragraph
