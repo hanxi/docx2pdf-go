@@ -20,12 +20,13 @@ type Document struct {
 	// every non-external relationship so callers can resolve referents
 	// (subDoc, INCLUDETEXT/INCLUDEPICTURE, hyperlink anchors). External
 	// targets stay in Hyperlink to preserve the existing convention.
-	RelTargets   map[string]string
-	Defaults     RunProps                  // default run properties from styles.xml docDefaults/rPrDefault
-	ParaDefaults ParaDefaults              // default paragraph properties from styles.xml docDefaults/pPrDefault
-	Styles       map[string]ParagraphStyle // styleId → resolved paragraph style (basedOn already flattened)
-	CharStyles   map[string]RunProps       // styleId → resolved character style (basedOn flattened)
-	LatentStyles LatentStylesInfo          // w:latentStyles + w:lsdException
+	RelTargets            map[string]string
+	Defaults              RunProps                  // default run properties from styles.xml docDefaults/rPrDefault
+	ParaDefaults          ParaDefaults              // default paragraph properties from styles.xml docDefaults/pPrDefault
+	Styles                map[string]ParagraphStyle // styleId → resolved paragraph style (basedOn already flattened)
+	defaultParagraphStyle string
+	CharStyles            map[string]RunProps // styleId → resolved character style (basedOn flattened)
+	LatentStyles          LatentStylesInfo    // w:latentStyles + w:lsdException
 
 	PageSize     PageSize  // from sectPr; falls back to A4
 	Margins      Margins   // from sectPr; falls back to defaults
@@ -710,14 +711,16 @@ type NoteConfig struct {
 // `basedOn` chains are resolved at load time so consumers never have to walk
 // the inheritance graph themselves.
 type ParagraphStyle struct {
-	ID            string
-	BasedOn       string
-	Run           RunProps
-	Alignment     Alignment
-	HasAlignment  bool // discriminates AlignLeft default from explicit-left
-	SpacingBefore float64
-	SpacingAfter  float64
-	LineHeight    LineHeight
+	ID               string
+	BasedOn          string
+	Run              RunProps
+	Alignment        Alignment
+	HasAlignment     bool // discriminates AlignLeft default from explicit-left
+	SpacingBefore    float64
+	SpacingAfter     float64
+	HasSpacingBefore bool
+	HasSpacingAfter  bool
+	LineHeight       LineHeight
 	// LinkedCharStyle is w:link — when a paragraph style is "linked" to a
 	// character style, applying the paragraph style should auto-apply the
 	// linked character style to every run that doesn't otherwise override.
@@ -770,6 +773,7 @@ type Block interface{ isBlock() }
 // Paragraph is a w:p element.
 type Paragraph struct {
 	Runs      []Run
+	Mark      RunProps // formatting of the paragraph mark, used for empty lines
 	Alignment Alignment
 	// SpacingBefore / SpacingAfter are extra vertical space in points.
 	SpacingBefore float64

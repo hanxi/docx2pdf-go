@@ -5,7 +5,9 @@ import (
 	"strings"
 
 	"github.com/hanxi/docx2pdf-go/internal/docx"
+	"golang.org/x/image/font"
 	"golang.org/x/image/font/sfnt"
+	"golang.org/x/image/math/fixed"
 )
 
 const (
@@ -118,6 +120,21 @@ func (r *renderer) selectFont(p docx.RunProps) string {
 		return italicFamily
 	}
 	return defaultFamily
+}
+
+// A resolved font supplies its own natural line height. Keep the existing
+// estimate for bundled substitute fonts and for faces without usable metrics.
+func (r *renderer) fontLineHeight(size float64, family string) float64 {
+	if size <= 0 {
+		size = r.opts.DefaultFontSize
+	}
+	if face := r.namedCoverage[family]; face != nil {
+		metrics, err := face.Metrics(nil, fixed.Int26_6(size*64), font.HintingNone)
+		if err == nil && metrics.Height > 0 {
+			return float64(metrics.Height) / 64
+		}
+	}
+	return size * 1.2
 }
 
 type namedFontKey struct {

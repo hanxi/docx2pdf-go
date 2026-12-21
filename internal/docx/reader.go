@@ -1955,6 +1955,9 @@ func parseStyles(f *zip.File, doc *Document) error {
 			ps.NextStyleID = xs.Next.Val
 		}
 		ps.IsDefault = xs.Default == "1" || xs.Default == "true"
+		if ps.IsDefault {
+			doc.defaultParagraphStyle = xs.StyleID
+		}
 		ps.IsCustom = xs.CustomStyle == "1" || xs.CustomStyle == "true"
 		if xs.UIPriority != nil {
 			if v, err := strconv.Atoi(xs.UIPriority.Val); err == nil {
@@ -1990,11 +1993,13 @@ func parseStyles(f *zip.File, doc *Document) error {
 				if v := xs.PPr.Spacing.Before; v != "" {
 					if x, err := strconv.Atoi(v); err == nil {
 						ps.SpacingBefore = float64(x) / 20.0
+						ps.HasSpacingBefore = true
 					}
 				}
 				if v := xs.PPr.Spacing.After; v != "" {
 					if x, err := strconv.Atoi(v); err == nil {
 						ps.SpacingAfter = float64(x) / 20.0
+						ps.HasSpacingAfter = true
 					}
 				}
 				if v := xs.PPr.Spacing.Line; v != "" {
@@ -2054,10 +2059,12 @@ func mergeStyles(parent, child ParagraphStyle) ParagraphStyle {
 		out.Alignment = child.Alignment
 		out.HasAlignment = true
 	}
-	if child.SpacingBefore != 0 {
+	if child.HasSpacingBefore {
+		out.HasSpacingBefore = true
 		out.SpacingBefore = child.SpacingBefore
 	}
-	if child.SpacingAfter != 0 {
+	if child.HasSpacingAfter {
+		out.HasSpacingAfter = true
 		out.SpacingAfter = child.SpacingAfter
 	}
 	if child.LineHeight.Rule != "" {
@@ -3585,16 +3592,9 @@ func parseDocument(f *zip.File, pctx *parseDocContext) error {
 
 func decodeParagraph(dec *xml.Decoder, start xml.StartElement, pctx *parseDocContext) (Paragraph, error) {
 	doc := pctx.doc
-	// Seed with document-wide pPr defaults; later pPr siblings override.
-	p := Paragraph{
-		SpacingBefore: doc.ParaDefaults.SpacingBefore,
-		SpacingAfter:  doc.ParaDefaults.SpacingAfter,
-		LineHeight:    doc.ParaDefaults.LineHeight,
-	}
-	// Base run properties for runs in this paragraph: doc-defaults plus
-	// whatever the paragraph's pStyle contributes (pPr/rPr is intentionally
-	// excluded — that styles only the paragraph mark glyph).
-	paraRPr := doc.Defaults
+	var p Paragraph
+	paraRPr := applyParagraphStyle(doc, &p, doc.defaultParagraphStyle)
+	var markProperties xmlRPr
 
 	// Bookmark state lives on pctx so a bookmark that opens in one paragraph
 	// and closes in another still captures all text in between.
@@ -3616,7 +3616,7 @@ func decodeParagraph(dec *xml.Decoder, start xml.StartElement, pctx *parseDocCon
 		case xml.StartElement:
 			switch t.Name.Local {
 			case "pPr":
-				if err := decodePPr(dec, t, &p, &paraRPr, pctx); err != nil {
+				if err := decodePPr(dec, t, &p, &paraRPr, &markProperties, pctx); err != nil {
 					return p, err
 				}
 			case "r":
@@ -3802,6 +3802,7 @@ func decodeParagraph(dec *xml.Decoder, start xml.StartElement, pctx *parseDocCon
 			}
 		case xml.EndElement:
 			if t.Name.Local == start.Name.Local {
+				p.Mark = rPrToProps(markProperties, paraRPr)
 				return p, nil
 			}
 		}
@@ -4036,7 +4037,45 @@ func decodeNumPr(dec *xml.Decoder, start xml.StartElement, p *Paragraph) error {
 	}
 }
 
-func decodePPr(dec *xml.Decoder, start xml.StartElement, p *Paragraph, paraRPr *RunProps, pctx *parseDocContext) error {
+func applyParagraphStyle(doc *Document, p *Paragraph, styleID string) RunProps {
+	p.StyleID = styleID
+	p.Alignment = AlignLeft
+	p.SpacingBefore = doc.ParaDefaults.SpacingBefore
+	p.SpacingAfter = doc.ParaDefaults.SpacingAfter
+	p.LineHeight = doc.ParaDefaults.LineHeight
+	p.List = nil
+	run := doc.Defaults
+	if st, ok := doc.Styles[styleID]; ok {
+		run = MergeRunProps(run, st.Run)
+		if cs, ok := doc.CharStyles[st.LinkedCharStyle]; ok {
+			run = MergeRunProps(run, cs)
+		}
+		if st.HasAlignment {
+			p.Alignment = st.Alignment
+		}
+		if st.HasSpacingBefore {
+			p.SpacingBefore = st.SpacingBefore
+		}
+		if st.HasSpacingAfter {
+			p.SpacingAfter = st.SpacingAfter
+		}
+		if st.LineHeight.Rule != "" {
+			p.LineHeight = st.LineHeight
+		}
+		if st.NumPr.NumID > 0 {
+			list := st.NumPr
+			p.List = &list
+		}
+	}
+	if p.List == nil {
+		if ref, ok := doc.Numbering.StyleLink[styleID]; ok && ref.NumID > 0 {
+			p.List = &ListInfo{NumID: ref.NumID, Level: ref.Level}
+		}
+	}
+	return run
+}
+
+func decodePPr(dec *xml.Decoder, start xml.StartElement, p *Paragraph, paraRPr *RunProps, markProperties *xmlRPr, pctx *parseDocContext) error {
 	doc := pctx.doc
 	for {
 		tok, err := dec.Token()
@@ -4047,52 +4086,9 @@ func decodePPr(dec *xml.Decoder, start xml.StartElement, p *Paragraph, paraRPr *
 		case xml.StartElement:
 			switch t.Name.Local {
 			case "pStyle":
-				// pStyle is conventionally first in pPr; we apply the named style
-				// as the *base* before later siblings override.
-				styleID := attr(t, "val")
-				if styleID != "" {
-					p.StyleID = styleID
-					if st, ok := doc.Styles[styleID]; ok {
-						*paraRPr = MergeRunProps(*paraRPr, st.Run)
-						// Linked character style: a paragraph style with
-						// w:link should also apply its linked rPr so
-						// "Heading 1 Char" defaults flow through when
-						// the doc applies Heading 1 to a paragraph.
-						if st.LinkedCharStyle != "" {
-							if cs, ok := doc.CharStyles[st.LinkedCharStyle]; ok {
-								*paraRPr = MergeRunProps(*paraRPr, cs)
-							}
-						}
-						if st.HasAlignment {
-							p.Alignment = st.Alignment
-						}
-						if st.SpacingBefore != 0 {
-							p.SpacingBefore = st.SpacingBefore
-						}
-						if st.SpacingAfter != 0 {
-							p.SpacingAfter = st.SpacingAfter
-						}
-						if st.LineHeight.Rule != "" {
-							p.LineHeight = st.LineHeight
-						}
-						// pStyle→numPr inheritance: a style with a
-						// numPr makes paragraphs of that style auto-list.
-						// Paragraph-level numPr (decoded later) wins.
-						if st.NumPr.NumID > 0 && p.List == nil {
-							li := st.NumPr
-							p.List = &li
-						}
-						// numbering.xml→style reverse link: if the style
-						// itself didn't carry a numPr but the numbering
-						// table has a level whose pStyle val points back
-						// to this style, treat the paragraph as starting
-						// a list at that (numId, level).
-						if p.List == nil {
-							if ref, ok := doc.Numbering.StyleLink[styleID]; ok && ref.NumID > 0 {
-								p.List = &ListInfo{NumID: ref.NumID, Level: ref.Level}
-							}
-						}
-					}
+				// The style supplies the base before later direct properties.
+				if styleID := attr(t, "val"); styleID != "" {
+					*paraRPr = applyParagraphStyle(doc, p, styleID)
 				}
 				_ = dec.Skip()
 			case "numPr":
@@ -4355,14 +4351,10 @@ func decodePPr(dec *xml.Decoder, start xml.StartElement, p *Paragraph, paraRPr *
 				// IndentLeftPt + paragraph width without a right indent.
 				_ = dec.Skip()
 			case "rPr":
-				// <w:pPr><w:rPr> styles the paragraph mark glyph (¶)
-				// itself; it is NOT a default for the paragraph's runs.
-				// ECMA-376: "specifies the run properties that shall be
-				// applied to the paragraph mark for the paragraph." We
-				// must NOT merge it into paraRPr or every run in the
-				// paragraph would inherit it — e.g. a bold pilcrow
-				// would faux-bold the body text. Skip the subtree.
-				_ = dec.Skip()
+				// The paragraph mark has its own properties, separate from runs.
+				if err := dec.DecodeElement(markProperties, &t); err != nil {
+					return err
+				}
 			case "pPrChange":
 				// Tracked property change: holds the OLD pPr before the
 				// user changed it. Accept-changes semantics = ignore the

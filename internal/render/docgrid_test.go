@@ -41,3 +41,25 @@ func TestApplyLineHeight_DocGridIgnoresWhenNoneOrExact(t *testing.T) {
 		t.Errorf("exact rule should bypass snap: got %v want 12", got)
 	}
 }
+
+func TestEmptyParagraphAppliesLineAndAfterSpacing(t *testing.T) {
+	r := makeTestRenderer(t)
+	r.pageH = 842
+	p := docx.Paragraph{
+		Mark:          docx.RunProps{FontSize: 20},
+		SpacingBefore: 2,
+		SpacingAfter:  5,
+		LineHeight:    docx.LineHeight{Rule: "auto", Mul: 1.5},
+	}
+	const want = 2 + 20*1.2*1.5 + 5
+	if height := r.measureParagraph(p); height != want {
+		t.Errorf("measured height = %g, want %g", height, want)
+	}
+	start := r.cursorY
+	if err := r.drawParagraph(p); err != nil {
+		t.Fatal(err)
+	}
+	if height := r.cursorY - start; height != want {
+		t.Errorf("rendered height = %g, want %g", height, want)
+	}
+}

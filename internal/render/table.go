@@ -1832,7 +1832,7 @@ func (r *renderer) measureAtomsHeight(atoms []atom, innerW float64) float64 {
 	lineH := r.applyLineHeight(r.opts.DefaultFontSize * 1.2)
 	hadAny := false
 	accumulate := func(a atom) {
-		ah := atomHeight(a, r.opts.DefaultFontSize)
+		ah := r.atomHeight(a)
 		if lineW+a.width > innerW && lineW > 0 {
 			h += lineH
 			lineW = 0

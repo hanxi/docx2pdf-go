@@ -199,9 +199,11 @@ func (r *renderer) measureBlocks(blocks []docx.Block) float64 {
 // without touching the renderer's drawing state.
 func (r *renderer) measureParagraph(p docx.Paragraph) float64 {
 	if len(p.Runs) == 0 && p.List == nil {
-		return r.opts.DefaultFontSize * 1.2
+		return p.SpacingBefore + r.emptyParagraphLineHeight(p) + p.SpacingAfter
 	}
+	savedLine := r.lineHeight
 	r.lineHeight = p.LineHeight
+	defer func() { r.lineHeight = savedLine }()
 	atoms := r.runsToAtoms(p.Runs)
 	innerW := r.contentW
 	if p.IndentLeftPt > 0 {
@@ -228,7 +230,7 @@ func (r *renderer) measureParagraph(p docx.Paragraph) float64 {
 			flush()
 			continue
 		}
-		ah := atomHeight(a, r.opts.DefaultFontSize)
+		ah := r.atomHeight(a)
 		if lineW+a.width > innerW && lineW > 0 {
 			flush()
 			if a.kind == atomSpace {
@@ -416,6 +418,14 @@ func (r *renderer) stampPageNumbers() error {
 		}
 	}
 	return nil
+}
+
+func (r *renderer) emptyParagraphLineHeight(p docx.Paragraph) float64 {
+	savedLine := r.lineHeight
+	r.lineHeight = p.LineHeight
+	height := r.applyLineHeight(r.fontLineHeight(p.Mark.FontSize, r.selectFont(p.Mark)))
+	r.lineHeight = savedLine
+	return height
 }
 
 // applyLineHeight converts a natural (font-derived) line height to the

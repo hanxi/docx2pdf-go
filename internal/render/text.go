@@ -615,20 +615,23 @@ func (r *renderer) runsToAtoms(runs []docx.Run) []atom {
 				out = append(out, atom{kind: atomBreak, props: run.Props})
 			case rn == '\t':
 				flushBuf()
-				_ = r.applyFontFamily(run.Props, r.selectFont(run.Props))
+				family := r.selectFont(run.Props)
+				_ = r.applyFontFamily(run.Props, family)
 				w, _ := r.pdf.MeasureTextWidth("    ")
 				out = append(out, atom{
 					kind:        atomTab,
 					props:       run.Props,
+					fontFamily:  family,
 					width:       w,
 					ptab:        run.Ptab,
 					dirOverride: run.DirOverride,
 				})
 			case rn == ' ':
 				flushBuf()
-				_ = r.applyFontFamily(run.Props, r.selectFont(run.Props))
+				family := r.selectFont(run.Props)
+				_ = r.applyFontFamily(run.Props, family)
 				w, _ := r.pdf.MeasureTextWidth(" ")
-				out = append(out, atom{kind: atomSpace, text: " ", props: run.Props, width: w})
+				out = append(out, atom{kind: atomSpace, text: " ", props: run.Props, fontFamily: family, width: w})
 			case isCJK(rn) || isSymbolGlyph(rn) || isPUA(rn):
 				// CJK, symbol-block runes, and Private-Use-Area glyphs
 				// share a code path: each becomes its own atom. CJK
@@ -1332,7 +1335,7 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment) error {
 			}
 			continue
 		}
-		h := atomHeight(a, r.opts.DefaultFontSize)
+		h := r.atomHeight(a)
 		// First line gets hang extra width; subsequent lines use r.contentW.
 		// hang is zeroed inside flush() so this naturally tightens after the
 		// first wrap.
@@ -1381,7 +1384,7 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment) error {
 							}
 							line = append(line, sub)
 							lineW += sub.width
-							sh := atomHeight(sub, r.opts.DefaultFontSize)
+							sh := r.atomHeight(sub)
 							if sh > lineMaxH {
 								lineMaxH = sh
 							}
@@ -1402,7 +1405,7 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment) error {
 					}
 					line = append(line, sub)
 					lineW += sub.width
-					sh := atomHeight(sub, r.opts.DefaultFontSize)
+					sh := r.atomHeight(sub)
 					if sh > lineMaxH {
 						lineMaxH = sh
 					}
@@ -2088,26 +2091,15 @@ func drawWaveHLine(r *renderer, x0, x1, y, amp, period float64) {
 	}
 }
 
-func atomHeight(a atom, defaultSize float64) float64 {
+func (r *renderer) atomHeight(a atom) float64 {
 	switch a.kind {
 	case atomImage, atomVMLShape, atomMath:
 		return a.height
-	case atomEACombine:
-		// Two stacked halves: total height matches a single line at
-		// the run's font size; each half occupies half that height.
-		sz := a.props.FontSize
-		if sz == 0 {
-			sz = defaultSize
-		}
-		return sz * 1.2
-	case atomWord, atomSpace, atomTab:
-		sz := a.props.FontSize
-		if sz == 0 {
-			sz = defaultSize
-		}
-		return sz * 1.2
+	case atomEACombine, atomWord, atomSpace, atomTab:
+		return r.fontLineHeight(a.props.FontSize, a.fontFamily)
+	default:
+		return r.opts.DefaultFontSize * 1.2
 	}
-	return defaultSize * 1.2
 }
 
 func fontAscent(p docx.RunProps, defaultSize float64) float64 {

@@ -143,9 +143,10 @@ func (r *renderer) drawParagraph(p docx.Paragraph) error {
 	}
 
 	if len(p.Runs) == 0 && p.List == nil {
-		size := r.opts.DefaultFontSize
-		r.ensureRoom(size * 1.2)
-		r.cursorY += size * 1.2
+		height := r.emptyParagraphLineHeight(p)
+		r.ensureRoom(height)
+		r.cursorY += height + p.SpacingAfter
+		r.prevStyleID = p.StyleID
 		return nil
 	}
 

@@ -265,6 +265,40 @@ func TestParseStylesInheritance(t *testing.T) {
 	}
 }
 
+func TestDefaultParagraphStyleAndMarkFormatting(t *testing.T) {
+	const styles = `<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:default="1" w:styleId="CustomDefault">
+    <w:pPr><w:spacing w:after="200" w:line="276"/></w:pPr>
+    <w:rPr><w:sz w:val="22"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Child">
+    <w:basedOn w:val="CustomDefault"/>
+    <w:pPr><w:spacing w:after="0"/></w:pPr>
+  </w:style>
+</w:styles>`
+	const body = `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+  <w:p><w:r><w:t>body</w:t></w:r></w:p>
+  <w:p><w:pPr><w:rPr><w:sz w:val="36"/></w:rPr></w:pPr></w:p>
+  <w:p><w:pPr><w:pStyle w:val="Child"/><w:rPr><w:sz w:val="40"/></w:rPr></w:pPr>
+    <w:r><w:t>child</w:t></w:r>
+  </w:p>
+</w:body></w:document>`
+	doc, err := Open(buildDocxWithStyles(t, body, styles))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, empty, child := doc.Body[0].(Paragraph), doc.Body[1].(Paragraph), doc.Body[2].(Paragraph)
+	if first.StyleID != "CustomDefault" || first.SpacingAfter != 10 || first.LineHeight.Mul != 1.15 || first.Runs[0].Props.FontSize != 11 {
+		t.Errorf("implicit style did not apply: %+v", first)
+	}
+	if empty.Mark.FontSize != 18 || empty.SpacingAfter != 10 || empty.LineHeight.Mul != 1.15 {
+		t.Errorf("empty paragraph lost inherited spacing or mark size: %+v", empty)
+	}
+	if child.SpacingAfter != 0 || child.LineHeight.Mul != 1.15 || child.Runs[0].Props.FontSize != 11 || child.Mark.FontSize != 20 {
+		t.Errorf("child style or mark leaked into body runs: %+v", child)
+	}
+}
+
 func TestParseHeaderFooterParts(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.docx")
