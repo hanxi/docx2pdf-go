@@ -1,6 +1,8 @@
 package render
 
 import (
+	"slices"
+
 	"github.com/hanxi/docx2pdf-go/internal/docx"
 	"github.com/signintech/gopdf"
 )
@@ -657,30 +659,19 @@ func (r *renderer) resolveColumnWidths(t docx.Table, cols int) []float64 {
 		for _, w := range widths {
 			sum += w
 		}
-		if sum > r.contentW*1.05 {
+		// A complete grid with no table width or layout override already
+		// describes the intended column sizes. Expanding it to the page or
+		// redistributing it by paragraph length changes wrapping and pagination.
+		// Keep the overflow clamp and minimum word widths in either case.
+		implicitGrid := t.TableWidthType == "" && t.Layout == "" &&
+			gridUsable && slices.Min(t.ColumnWidthsTwips) > 0
+		autoWidth := !implicitGrid && (t.TableWidthType == "" || t.TableWidthType == "auto")
+		// Avoid expanding floating tables or those in narrow cells/columns.
+		expand := autoWidth && t.FloatPos == nil && r.contentW > 216 && sum < r.contentW*0.95
+		if sum > 0 && (sum > r.contentW*1.05 || expand) {
 			scale := r.contentW / sum
 			for i := range widths {
 				widths[i] *= scale
-			}
-		}
-		// Autofit *expansion*: when the table doesn't declare an explicit
-		// width (tblW absent or "auto") and the grid totals less than
-		// contentW, Word grows columns proportionally to fill the
-		// available width. Skip this when tblW pct/dxa pinned the width
-		// or when we're inside a column/cell context where the table is
-		// meant to stay narrow — those are detected as a small contentW
-		// (< ~3 inches) or an explicit non-auto width.
-		if (t.TableWidthType == "" || t.TableWidthType == "auto") &&
-			t.FloatPos == nil && len(widths) > 0 {
-			sum := 0.0
-			for _, w := range widths {
-				sum += w
-			}
-			if sum > 0 && sum < r.contentW*0.95 && r.contentW > 216 {
-				scale := r.contentW / sum
-				for i := range widths {
-					widths[i] *= scale
-				}
 			}
 		}
 		// When the table has total width slack AND any column is too
@@ -695,7 +686,7 @@ func (r *renderer) resolveColumnWidths(t docx.Table, cols int) []float64 {
 		// algorithm. The result is column widths that grow shorter
 		// columns just enough to avoid wrapping and shrink longer ones
 		// proportionally — the classic HTML "fluid table" behavior.
-		if t.TableWidthType == "" || t.TableWidthType == "auto" {
+		if autoWidth {
 			r.twoPassTableAutofit(t, widths)
 		}
 	}

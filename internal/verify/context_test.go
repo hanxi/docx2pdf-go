@@ -14,14 +14,13 @@ import (
 // the actual render in this small test, but the pre-flight check covers the
 // most common use-case: a higher-level handler ctx that's already done.
 func TestContextCancel(t *testing.T) {
-	font := findFont(t)
 	in := buildHelloDocxV(t, t.TempDir(), "ctx hello")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // already canceled before we call Convert
 
 	err := docx2pdf.ConvertContext(ctx, in, filepath.Join(t.TempDir(), "x.pdf"),
-		docx2pdf.Options{FontRegular: font})
+		docx2pdf.Options{FontRegular: verifyLatin})
 	if err == nil {
 		t.Fatalf("expected ctx.Err() from a canceled context, got nil")
 	}

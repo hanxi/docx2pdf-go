@@ -41,14 +41,13 @@ func BenchmarkParseLarge(b *testing.B) {
 // BenchmarkConvertSmall measures the full parse-and-render pipeline on a
 // small doc. A typical regression catcher for the renderer side.
 func BenchmarkConvertSmall(b *testing.B) {
-	font := findFontForBench(b)
 	docxPath := buildBenchDoc(b, smallBody())
 	outDir := b.TempDir()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		out := filepath.Join(outDir, fmt.Sprintf("o%d.pdf", i))
 		if err := convert.Convert(docxPath, out, convert.Options{
-			FontRegular:     font,
+			FontRegular:     verifyLatin,
 			DefaultFontSize: 11,
 		}); err != nil {
 			b.Fatal(err)
@@ -58,14 +57,13 @@ func BenchmarkConvertSmall(b *testing.B) {
 
 // BenchmarkConvert500 measures the full pipeline at scale.
 func BenchmarkConvert500(b *testing.B) {
-	font := findFontForBench(b)
 	docxPath := buildBenchDoc(b, largeBody(500))
 	outDir := b.TempDir()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		out := filepath.Join(outDir, fmt.Sprintf("o%d.pdf", i))
 		if err := convert.Convert(docxPath, out, convert.Options{
-			FontRegular:     font,
+			FontRegular:     verifyLatin,
 			DefaultFontSize: 11,
 		}); err != nil {
 			b.Fatal(err)
@@ -121,19 +119,4 @@ func largeBody(n int) string {
 		fmt.Fprintf(&b, `<w:p><w:r><w:t>paragraph %d in bench run.</w:t></w:r></w:p>`, i)
 	}
 	return b.String()
-}
-
-func findFontForBench(b *testing.B) string {
-	b.Helper()
-	for _, p := range []string{"../../testdata/font.ttf", "../../../testdata/font.ttf"} {
-		abs, err := filepath.Abs(p)
-		if err != nil {
-			continue
-		}
-		if _, err := os.Stat(abs); err == nil {
-			return abs
-		}
-	}
-	b.Skip("testdata/font.ttf not found")
-	return ""
 }

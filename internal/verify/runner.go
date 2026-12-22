@@ -6,12 +6,18 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/hanxi/docx2pdf-go/internal/convert"
+)
+
+// Pin all three font choices so neither local fonts nor DOCX2PDF_FONT_*
+// environment overrides affect the visual regression tests.
+const (
+	verifyLatin = "testdata/fonts/LiberationSans-Regular.ttf"
+	verifyCJK   = "testdata/fonts/VerifyCJK-Regular.ttf"
 )
 
 // verifyCase is one feature-level test in the harness.
@@ -29,8 +35,6 @@ type verifyCase struct {
 	expectPages int
 	// pageNumbers toggles the -page-numbers flag.
 	pageNumbers bool
-	// useCJK toggles the CJK fallback font (needed for any Chinese case).
-	useCJK bool
 	// custom is an optional extra assertion run after stock checks. Use this
 	// when a case needs geometric/per-page checks pdftotext can't express.
 	// Call `fail` to record a failure in both the test and the HTML report.
@@ -48,11 +52,14 @@ type caseResult struct {
 	failures    []string // human-readable failure messages
 }
 
-// requireTool skips the test if the named CLI is missing. We need pdftotext
-// and pdftoppm from poppler-utils; install via `brew install poppler` on macOS.
+// Missing tools skip ordinary local runs. An explicit golden run must fail
+// if any required tool is unavailable.
 func requireTool(t *testing.T, name string) {
 	t.Helper()
 	if _, err := exec.LookPath(name); err != nil {
+		if os.Getenv("GOLDEN") == "1" || os.Getenv("UPDATE_GOLDEN") == "1" {
+			t.Fatalf("golden snapshots require %s in PATH", name)
+		}
 		t.Skipf("%s not found in PATH — install poppler-utils to run the verify suite", name)
 	}
 }
@@ -132,18 +139,26 @@ func renderPNG(t *testing.T, pdf, outDir string) []string {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("pdftoppm: %v\n%s", err, out)
 	}
-	entries, err := os.ReadDir(outDir)
+	pngs, err := listPNGs(outDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var pngs []string
+	return pngs
+}
+
+// os.ReadDir returns names in lexical order for both renders and references.
+func listPNGs(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
 	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".png") {
-			pngs = append(pngs, e.Name())
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".png") {
+			out = append(out, e.Name())
 		}
 	}
-	sort.Strings(pngs)
-	return pngs
+	return out, nil
 }
 
 // runCase drives one verification case end to end.
@@ -153,7 +168,7 @@ func renderPNG(t *testing.T, pdf, outDir string) []string {
 //	                      pdftotext      → substring asserts
 //	                      pdfinfo        → page count assert
 //	                      pdftoppm       → PNG snapshots for visual report
-func runCase(t *testing.T, c verifyCase, fontPath, fontCJK, outRoot string) caseResult {
+func runCase(t *testing.T, c verifyCase, outRoot string) caseResult {
 	t.Helper()
 
 	res := caseResult{name: c.name, description: c.description}
@@ -163,12 +178,11 @@ func runCase(t *testing.T, c verifyCase, fontPath, fontCJK, outRoot string) case
 	pdfPath := filepath.Join(dir, c.name+".pdf")
 
 	opts := convert.Options{
-		FontRegular:     fontPath,
+		FontRegular:     verifyLatin,
+		FontFallback:    verifyCJK,
+		FontSymbol:      verifyCJK,
 		DefaultFontSize: 11,
 		PageNumbers:     c.pageNumbers,
-	}
-	if c.useCJK {
-		opts.FontFallback = fontCJK
 	}
 	if err := convert.Convert(docxPath, pdfPath, opts); err != nil {
 		res.failures = append(res.failures, "convert: "+err.Error())
@@ -189,6 +203,11 @@ func runCase(t *testing.T, c verifyCase, fontPath, fontCJK, outRoot string) case
 
 	res.pngPaths = renderPNG(t, pdfPath, caseOut)
 	res.pages = pdfPageCount(t, pdfPath)
+	if res.pages < 1 || len(res.pngPaths) != res.pages {
+		msg := fmt.Sprintf("pdfinfo reported %d pages, pdftoppm produced %d snapshots", res.pages, len(res.pngPaths))
+		res.failures = append(res.failures, msg)
+		t.Errorf("%s: %s", c.name, msg)
+	}
 	res.textSample = pdftotext(t, pdfPath)
 
 	// Substring assertions.

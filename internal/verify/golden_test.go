@@ -1,122 +1,154 @@
 package verify
 
 import (
+	"fmt"
 	"image"
 	"image/png"
-	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
 
-// TestGoldenSnapshots compares every PNG in internal/verify/out/<case>/ against
-// the corresponding baseline in internal/verify/golden/<case>/ using mean
-// per-pixel L1 distance.
-//
-// Behavior:
-//
-//	GOLDEN=1            → run comparison (default: test skipped)
-//	UPDATE_GOLDEN=1     → overwrite baselines with current PNGs; pass.
-//	(neither set)       → skipped, so CI doesn't fail on fontconfig drift.
-//
-// This is opt-in because pdftoppm output isn't byte-stable across machines:
-// font versions, freetype hinting, and renderer arithmetic all jitter the
-// rasterized bytes a little. Running it locally before a release is the
-// intended workflow.
+// TestGoldenSnapshots renders the selected cases from scratch. The human
+// review directory out/ may be stale, incomplete or absent on a clean checkout.
 func TestGoldenSnapshots(t *testing.T) {
-	if os.Getenv("GOLDEN") != "1" && os.Getenv("UPDATE_GOLDEN") != "1" {
-		t.Skip("set GOLDEN=1 to run golden snapshot diff (UPDATE_GOLDEN=1 to refresh baselines)")
-	}
 	update := os.Getenv("UPDATE_GOLDEN") == "1"
-
-	outRoot := mustAbs(t, "out")
+	if os.Getenv("GOLDEN") != "1" && !update {
+		t.Skip("set GOLDEN=1 to compare snapshots or UPDATE_GOLDEN=1 to refresh them")
+	}
+	requireVerifyTools(t)
+	outRoot := t.TempDir()
 	goldenRoot := mustAbs(t, "golden")
-	if _, err := os.Stat(outRoot); err != nil {
-		t.Skip("out/ directory missing — run TestVerifyAll first to populate snapshots")
-	}
-	if update {
-		if err := os.MkdirAll(goldenRoot, 0o755); err != nil {
-			t.Fatal(err)
+	cases := allCases()
+	known := make(map[string]bool, len(cases))
+	for _, c := range cases {
+		if known[c.name] {
+			t.Fatalf("duplicate snapshot case %s", c.name)
 		}
+		known[c.name] = true
 	}
-
-	// Walk out/<case>/<page>.png; for each, compare against golden/<case>/.
-	cases, err := os.ReadDir(outRoot)
-	if err != nil {
+	dirs, err := os.ReadDir(goldenRoot)
+	if err != nil && !(update && os.IsNotExist(err)) {
 		t.Fatal(err)
 	}
-	const threshold = 0.02 // ~2% mean L1 — tolerates AA/hinting drift, catches structure changes.
+	for _, dir := range dirs {
+		if dir.IsDir() && !known[dir.Name()] {
+			t.Errorf("%s has snapshots but no verification case", dir.Name())
+		}
+	}
 
+	var pending []caseResult
 	for _, c := range cases {
-		if !c.IsDir() {
-			continue
-		}
-		caseName := c.Name()
-		caseDir := filepath.Join(outRoot, caseName)
-		goldenDir := filepath.Join(goldenRoot, caseName)
-
-		pngs, err := listPNGs(caseDir)
-		if err != nil {
-			t.Errorf("%s: %v", caseName, err)
-			continue
-		}
-		if len(pngs) == 0 {
-			continue
-		}
-		t.Run(caseName, func(t *testing.T) {
-			for _, png := range pngs {
-				cur := filepath.Join(caseDir, png)
-				ref := filepath.Join(goldenDir, png)
-				if update {
-					if err := os.MkdirAll(goldenDir, 0o755); err != nil {
-						t.Fatal(err)
-					}
-					if err := copyFile(cur, ref); err != nil {
-						t.Fatalf("copy golden: %v", err)
-					}
-					continue
-				}
-				if _, err := os.Stat(ref); err != nil {
-					// First-time bootstrap: golden missing. Copy and pass.
-					if err := os.MkdirAll(goldenDir, 0o755); err != nil {
-						t.Fatal(err)
-					}
-					if err := copyFile(cur, ref); err != nil {
-						t.Fatalf("seed golden %s: %v", ref, err)
-					}
-					t.Logf("seeded golden %s", ref)
-					continue
-				}
-				diff, err := pngL1Diff(cur, ref)
+		t.Run(c.name, func(t *testing.T) {
+			res := runCase(t, c, outRoot)
+			if t.Failed() {
+				return
+			}
+			if update {
+				pending = append(pending, res)
+				return
+			}
+			goldenDir := filepath.Join(goldenRoot, c.name)
+			if err := checkSnapshotPages(goldenDir, res.pngPaths); err != nil {
+				t.Fatal(err)
+			}
+			// Allow minor antialiasing differences between Poppler versions.
+			const threshold = 0.02
+			for _, page := range res.pngPaths {
+				cur := filepath.Join(outRoot, c.name, page)
+				diff, err := pngL1Diff(cur, filepath.Join(goldenDir, page))
 				if err != nil {
-					t.Errorf("%s: %v", png, err)
-					continue
-				}
-				if diff > threshold {
-					t.Errorf("%s/%s: diff %.4f > threshold %.4f", caseName, png, diff, threshold)
+					t.Errorf("%s: %v", page, err)
+				} else if diff > threshold {
+					t.Errorf("%s/%s: diff %.4f > threshold %.4f", c.name, page, diff, threshold)
 				} else {
-					t.Logf("%s/%s: diff %.4f (ok)", caseName, png, diff)
+					t.Logf("%s/%s: diff %.4f (ok)", c.name, page, diff)
 				}
 			}
 		})
 	}
-}
 
-func listPNGs(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	var out []string
-	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".png") {
-			out = append(out, e.Name())
+	// Never update references from a failed run, or touch cases excluded by -run.
+	if update && !t.Failed() {
+		for _, res := range pending {
+			if err := updateSnapshots(filepath.Join(outRoot, res.name), filepath.Join(goldenRoot, res.name), res.pngPaths); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
-	sort.Strings(out)
-	return out, nil
+}
+
+func checkSnapshotPages(dir string, rendered []string) error {
+	refs, err := listPNGs(dir)
+	if err != nil {
+		return err
+	}
+	if len(rendered) == 0 || !slices.Equal(rendered, refs) {
+		return fmt.Errorf("%s: rendered pages %v, expected %v", dir, rendered, refs)
+	}
+	return nil
+}
+
+func updateSnapshots(src, dst string, pages []string) error {
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return err
+	}
+	previous, err := listPNGs(dst)
+	if err != nil {
+		return err
+	}
+	for _, page := range pages {
+		if err := copyFile(filepath.Join(src, page), filepath.Join(dst, page)); err != nil {
+			return err
+		}
+	}
+	for _, page := range previous {
+		if strings.HasPrefix(page, "page-") && !slices.Contains(pages, page) {
+			if err := os.Remove(filepath.Join(dst, page)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func TestSnapshotPages(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	pages := []string{"page-1.png", "page-2.png"}
+	for _, page := range pages {
+		if err := os.WriteFile(filepath.Join(src, page), []byte(page), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := checkSnapshotPages(dst, nil); err == nil {
+		t.Fatal("empty output and references passed")
+	}
+	if err := checkSnapshotPages(dst, pages); err == nil {
+		t.Fatal("missing references passed")
+	}
+	if files, err := os.ReadDir(dst); err != nil || len(files) != 0 {
+		t.Fatalf("comparison must leave references untouched, got %v (%v)", files, err)
+	}
+	if err := updateSnapshots(src, dst, pages); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSnapshotPages(dst, pages); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSnapshotPages(dst, pages[:1]); err == nil {
+		t.Fatal("missing rendered page passed")
+	}
+	if err := updateSnapshots(src, dst, pages[:1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSnapshotPages(dst, pages[:1]); err != nil {
+		t.Fatalf("stale reference after explicit update: %v", err)
+	}
+	if err := checkSnapshotPages(dst, pages); err == nil {
+		t.Fatal("unexpected extra page passed")
+	}
 }
 
 // pngL1Diff returns the mean per-pixel L1 distance between two PNGs, scaled
@@ -173,7 +205,3 @@ func abs64(x int64) int64 {
 	}
 	return x
 }
-
-// io import kept so future readers see the intentional pattern even if not
-// directly referenced; helps when extending this file with stream readers.
-var _ = io.EOF

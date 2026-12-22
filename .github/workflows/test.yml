@@ -48,6 +48,10 @@ jobs:
       - name: go test (race)
         run: go test ./... -race -count=1
 
+      - name: Verify PDF snapshots
+        if: runner.os == 'Linux'
+        run: GOLDEN=1 go test -count=1 -run '^TestGoldenSnapshots$' ./internal/verify
+
       - name: staticcheck
         # Non-blocking on macOS where some checks rely on the host
         # toolchain version aligning with module declarations.

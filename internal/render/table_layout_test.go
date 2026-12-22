@@ -77,3 +77,29 @@ func TestResolveColumnWidths_FixedHonorsTblWPct(t *testing.T) {
 		t.Errorf("fixed+pct sum = %v, want 200", w[0]+w[1])
 	}
 }
+
+func TestResolveColumnWidths_ImplicitGrid(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		table docx.Table
+		want  [2]float64
+	}{
+		{"narrow grid", docx.Table{ColumnWidthsTwips: []int{2500, 2500}}, [2]float64{125, 125}},
+		{"unequal columns", docx.Table{ColumnWidthsTwips: []int{2000, 4000}}, [2]float64{100, 200}},
+		{"wider than page", docx.Table{ColumnWidthsTwips: []int{4000, 6000}}, [2]float64{160, 240}},
+		{"explicit auto width", docx.Table{ColumnWidthsTwips: []int{1500, 2500}, TableWidthType: "auto"}, [2]float64{150, 250}},
+		{"explicit autofit", docx.Table{ColumnWidthsTwips: []int{1500, 2500}, Layout: "autofit"}, [2]float64{150, 250}},
+		{"percentage width", docx.Table{ColumnWidthsTwips: []int{3000, 5000}, TableWidthType: "pct", TableWidthTwips: 2500}, [2]float64{75, 125}},
+		{"missing grid", docx.Table{}, [2]float64{200, 200}},
+		{"incomplete grid", docx.Table{ColumnWidthsTwips: []int{1000}}, [2]float64{200, 200}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := fixedRenderer().resolveColumnWidths(tc.table, 2)
+			for i, want := range tc.want {
+				if math.Abs(got[i]-want) > 0.01 {
+					t.Errorf("column %d = %v pt, want %v pt", i, got[i], want)
+				}
+			}
+		})
+	}
+}

@@ -37,18 +37,7 @@ func buildHelloDocx(t *testing.T, dir, text string) string {
 	return path
 }
 
-func findFont(t *testing.T) string {
-	t.Helper()
-	for _, p := range []string{"testdata/font.ttf", "../testdata/font.ttf"} {
-		if abs, err := filepath.Abs(p); err == nil {
-			if _, err := os.Stat(abs); err == nil {
-				return abs
-			}
-		}
-	}
-	t.Skip("testdata/font.ttf not found")
-	return ""
-}
+const testFont = "internal/verify/testdata/fonts/LiberationSans-Regular.ttf"
 
 // TestLibrarySmoke proves the public API is genuinely importable from outside
 // the internal/ tree (the _test package is in docx2pdf_test, not docx2pdf).
@@ -56,10 +45,9 @@ func TestLibrarySmoke(t *testing.T) {
 	dir := t.TempDir()
 	in := buildHelloDocx(t, dir, "library hello")
 	out := filepath.Join(dir, "out.pdf")
-	font := findFont(t)
 
 	if err := docx2pdf.Convert(in, out, docx2pdf.Options{
-		FontRegular:     font,
+		FontRegular:     testFont,
 		DefaultFontSize: 11,
 	}); err != nil {
 		t.Fatalf("Convert: %v", err)
@@ -82,7 +70,7 @@ func TestLibraryStreaming(t *testing.T) {
 	if err := docx2pdf.ConvertReader(
 		bytes.NewReader(data), int64(len(data)),
 		&pdf,
-		docx2pdf.Options{FontRegular: findFont(t)},
+		docx2pdf.Options{FontRegular: testFont},
 	); err != nil {
 		t.Fatalf("ConvertReader: %v", err)
 	}
@@ -124,7 +112,7 @@ func TestLibraryInspect(t *testing.T) {
 	}
 
 	out := filepath.Join(dir, "mutated.pdf")
-	if err := docx2pdf.Render(doc, out, docx2pdf.Options{FontRegular: findFont(t)}); err != nil {
+	if err := docx2pdf.Render(doc, out, docx2pdf.Options{FontRegular: testFont}); err != nil {
 		t.Fatalf("Render: %v", err)
 	}
 	// Confirm the mutation made it into the PDF text.

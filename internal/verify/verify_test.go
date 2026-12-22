@@ -21,15 +21,7 @@ import (
 // Tests are subtests so `go test -run TestVerifyAll/<case>` works for
 // drilling into a single feature.
 func TestVerifyAll(t *testing.T) {
-	requireTool(t, "pdftotext")
-	requireTool(t, "pdftoppm")
-	requireTool(t, "pdfinfo")
-
-	// Locate the latin font we ship for tests. We also use it as the CJK
-	// fallback for cases that don't actually have CJK content; the CJK
-	// cases will only render correctly with a real CJK font.
-	fontPath := findFont(t)
-	fontCJK := fontPath
+	requireVerifyTools(t)
 
 	outRoot := mustAbs(t, "out")
 	if err := os.RemoveAll(outRoot); err != nil {
@@ -44,7 +36,7 @@ func TestVerifyAll(t *testing.T) {
 	for _, c := range cases {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
-			res := runCase(t, c, fontPath, fontCJK, outRoot)
+			res := runCase(t, c, outRoot)
 			results = append(results, res)
 		})
 	}
@@ -58,23 +50,16 @@ func TestVerifyAll(t *testing.T) {
 	t.Logf("verify report written to %s/index.html", outRoot)
 }
 
-func findFont(t *testing.T) string {
+func requireVerifyTools(t *testing.T) {
 	t.Helper()
-	candidates := []string{
-		"../../testdata/font.ttf",
-		"../../../testdata/font.ttf",
-	}
-	for _, p := range candidates {
-		abs, err := filepath.Abs(p)
-		if err != nil {
-			continue
-		}
-		if _, err := os.Stat(abs); err == nil {
-			return abs
+	requireTool(t, "pdftotext")
+	requireTool(t, "pdftoppm")
+	requireTool(t, "pdfinfo")
+	for _, font := range []string{verifyLatin, verifyCJK} {
+		if _, err := os.Stat(font); err != nil {
+			t.Fatal(err)
 		}
 	}
-	t.Skip("testdata/font.ttf not found; copy a TTF there to run verify")
-	return ""
 }
 
 func mustAbs(t *testing.T, p string) string {
@@ -109,7 +94,8 @@ func allCases() []verifyCase {
 		// — tables —
 		caseTable(),
 		caseTableMerged(),
-		caseLongTable(),
+		caseLongTable("16_long_table", fullWidthGrid),
+		caseLongTable("16_long_table_borderless", ""),
 		caseImageInTable(),
 		// — images —
 		caseInlineImage(),
@@ -158,7 +144,8 @@ func allCases() []verifyCase {
 		caseMixedScripts(),
 		// — stress —
 		caseStress500Paragraphs(),
-		caseStress200RowTable(),
+		caseStress200RowTable("56_stress_200_row_table", fullWidthGrid),
+		caseStress200RowTable("56_stress_200_row_table_borderless", ""),
 		caseStressManyImages(),
 		// — batch A: char formatting ---
 		caseCapsSmallCaps(),
@@ -171,7 +158,8 @@ func allCases() []verifyCase {
 		caseCellVAlign(),
 		caseCellBorderStyles(),
 		// — batch C: table header repeat ---
-		caseTableHeaderRepeat(),
+		caseTableHeaderRepeat("66_table_header_repeat", fullWidthGrid),
+		caseTableHeaderRepeat("66_table_header_repeat_borderless", ""),
 		// — batch D: first-page header ---
 		caseFirstPageHeader(),
 		// — batch E: bookmarks + internal links ---
@@ -625,7 +613,6 @@ func caseMixedCJK() verifyCase {
 	return verifyCase{
 		name:        "13_mixed_cjk",
 		description: "Mixed Chinese + English text with CJK fallback",
-		useCJK:      true,
 		build: func(t *testing.T, dir string) string {
 			return newDocx().Body(`
     <w:p>
@@ -645,7 +632,6 @@ func caseLongCJKWrap() verifyCase {
 	return verifyCase{
 		name:        "14_long_cjk_wrap",
 		description: "Long Chinese paragraph wraps mid-character (no whitespace)",
-		useCJK:      true,
 		build: func(t *testing.T, dir string) string {
 			zh := strings.Repeat("这是一段很长的中文,目的是验证段落能在没有空格的情况下被正确折行。", 6)
 			return newDocx().Body(`
@@ -715,7 +701,22 @@ func caseListVariants() verifyCase {
 	}
 }
 
-func caseLongTable() verifyCase {
+// The original multi-page snapshots show full-width tables with half-point
+// grid lines. Request both explicitly. The paired borderless cases keep the
+// original documents with only tblGrid, so default borders cannot creep back.
+const fullWidthGrid = `<w:tblPr>
+      <w:tblW w:type="pct" w:w="5000"/>
+      <w:tblBorders>
+        <w:top w:val="single" w:sz="4" w:color="000000"/>
+        <w:left w:val="single" w:sz="4" w:color="000000"/>
+        <w:bottom w:val="single" w:sz="4" w:color="000000"/>
+        <w:right w:val="single" w:sz="4" w:color="000000"/>
+        <w:insideH w:val="single" w:sz="4" w:color="000000"/>
+        <w:insideV w:val="single" w:sz="4" w:color="000000"/>
+      </w:tblBorders>
+    </w:tblPr>`
+
+func caseLongTable(name, properties string) verifyCase {
 	// 60 rows × 3 cols — must cross at least one page boundary cleanly.
 	var rows strings.Builder
 	for i := 1; i <= 60; i++ {
@@ -726,10 +727,10 @@ func caseLongTable() verifyCase {
       </w:tr>`, i, i, i)
 	}
 	return verifyCase{
-		name:        "16_long_table",
+		name:        name,
 		description: "60-row table crossing page boundary",
 		build: func(t *testing.T, dir string) string {
-			body := `<w:tbl>
+			body := `<w:tbl>` + properties + `
       <w:tblGrid><w:gridCol w:w="2500"/><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>` +
 				rows.String() +
 				`</w:tbl>`
@@ -1422,7 +1423,6 @@ func caseCJKInFooter() verifyCase {
 	return verifyCase{
 		name:        "36_cjk_in_footer",
 		description: "CJK glyphs in the footer with a PAGE field — 2 pages forced",
-		useCJK:      true,
 		build: func(t *testing.T, dir string) string {
 			body := `<w:p><w:r><w:t>正文 第一页</w:t></w:r></w:p>` +
 				`<w:p><w:r><w:br w:type="page"/></w:r></w:p>` +
@@ -1796,7 +1796,6 @@ func caseKorean() verifyCase {
 	return verifyCase{
 		name:        "50_korean",
 		description: "Hangul script via CJK fallback",
-		useCJK:      true,
 		build: func(t *testing.T, dir string) string {
 			return newDocx().Body(`
     <w:p><w:pPr><w:jc w:val="center"/></w:pPr>
@@ -1861,13 +1860,12 @@ func caseMixedScripts() verifyCase {
 	return verifyCase{
 		name:        "54_mixed_scripts",
 		description: "Latin + Cyrillic + CJK + Greek in one paragraph",
-		useCJK:      true,
 		build: func(t *testing.T, dir string) string {
 			return newDocx().Body(`
     <w:p><w:r><w:t>english привет 中文 한국어 ελληνικά end-mark</w:t></w:r></w:p>`).
 				Write(t, dir)
 		},
-		expectText:  []string{"english", "end-mark"},
+		expectText:  []string{"english", "中文", "한국어", "end-mark"},
 		expectPages: 1,
 	}
 }
@@ -1896,9 +1894,9 @@ func caseStress500Paragraphs() verifyCase {
 	}
 }
 
-func caseStress200RowTable() verifyCase {
+func caseStress200RowTable(name, properties string) verifyCase {
 	return verifyCase{
-		name:        "56_stress_200_row_table",
+		name:        name,
 		description: "200-row table — exercises drawRow + page break across many rows",
 		build: func(t *testing.T, dir string) string {
 			var rows strings.Builder
@@ -1908,7 +1906,7 @@ func caseStress200RowTable() verifyCase {
         <w:tc><w:p><w:r><w:t>r%d-c2</w:t></w:r></w:p></w:tc>
       </w:tr>`, i, i)
 			}
-			body := `<w:tbl>
+			body := `<w:tbl>` + properties + `
       <w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>` +
 				rows.String() + `</w:tbl>` +
 				`<w:p><w:r><w:t>AFTER-TABLE-MARK</w:t></w:r></w:p>`
@@ -2166,9 +2164,30 @@ func caseCellBorderStyles() verifyCase {
 
 // --- batch C coverage ----------------------------------------------------
 
-func caseTableHeaderRepeat() verifyCase {
+// Both cases consist entirely of one table, so every page needs exactly
+// one complete header before the first data row.
+func checkTableHeaders(t *testing.T, pdf, left, right string, fail func(string, ...any)) string {
+	t.Helper()
+	// -layout keeps the two header cells on one line. Poppler separates
+	// pages with form feeds, including one after the final page.
+	text := pdftotext(t, pdf)
+	pages := strings.Split(strings.TrimSuffix(text, "\f"), "\f")
+	if len(pages) < 2 || len(pages) != pdfPageCount(t, pdf) {
+		fail("expected text on every page of a multi-page table, got %d pages", len(pages))
+	}
+	for i, page := range pages {
+		first, body, _ := strings.Cut(strings.TrimSpace(page), "\n")
+		if strings.Join(strings.Fields(first), " ") != left+" "+right ||
+			strings.Count(page, left) != 1 || strings.Count(page, right) != 1 || strings.TrimSpace(body) == "" {
+			fail("page %d: want one header followed by data, first line was %q", i+1, first)
+		}
+	}
+	return text
+}
+
+func caseTableHeaderRepeat(name, properties string) verifyCase {
 	return verifyCase{
-		name:        "66_table_header_repeat",
+		name:        name,
 		description: "w:trPr/w:tblHeader makes header row repeat on each page",
 		build: func(t *testing.T, dir string) string {
 			var rows strings.Builder
@@ -2183,18 +2202,14 @@ func caseTableHeaderRepeat() verifyCase {
         <w:tc><w:p><w:r><w:t>data %d</w:t></w:r></w:p></w:tc>
       </w:tr>`, i, i)
 			}
-			body := `<w:tbl>
+			body := `<w:tbl>` + properties + `
       <w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="4000"/></w:tblGrid>` +
 				rows.String() + `</w:tbl>`
 			return newDocx().Body(body).Write(t, dir)
 		},
 		expectText: []string{"REPEATING-HEADER", "row 1", "row 80"},
 		custom: func(t *testing.T, pdf string, fail func(format string, args ...any)) {
-			txt := pdftotext(t, pdf)
-			n := strings.Count(txt, "REPEATING-HEADER")
-			if n < 2 {
-				fail("header repeated %d times, expected >=2", n)
-			}
+			checkTableHeaders(t, pdf, "REPEATING-HEADER", "second col", fail)
 		},
 	}
 }
@@ -4570,19 +4585,11 @@ func caseHorizontalRuleVMLPict() verifyCase {
 	}
 }
 
-// caseSymbolRoutesToFallback exercises the symbol-block fallback
-// routing. Dingbat / arrow / geometric-shape runes are emitted as
-// their own atoms and routed to FontFallback when registered (since
-// Latin fonts like Arial frequently omit them — notably macOS's
-// Arial.ttf has no U+2713 CHECK MARK). Without this, ✓ in source
-// docx files renders as .notdef and disappears from the PDF.
-//
-// Skipped when no fallback font is available — there's nothing
-// meaningful to verify against the regular face.
+// The Latin fixture lacks U+2713. Check that both symbols survive font routing.
 func caseSymbolRoutesToFallback() verifyCase {
 	return verifyCase{
 		name:        "131_symbol_routes_to_fallback",
-		description: "Dingbat / arrow runes (✓ →) render via FontFallback when regular lacks them",
+		description: "Dingbat / arrow runes (✓ →) render with the symbol font",
 		build: func(t *testing.T, dir string) string {
 			return newDocx().Body(`
     <w:p>
@@ -4593,22 +4600,8 @@ func caseSymbolRoutesToFallback() verifyCase {
       <w:r><w:t xml:space="preserve"> flag</w:t></w:r>
     </w:p>`).Write(t, dir)
 		},
-		expectText:  []string{"claim", "alert", "flag"},
+		expectText:  []string{"claim", "✓", "alert", "→", "flag"},
 		expectPages: 1,
-		custom: func(t *testing.T, pdf string, fail func(format string, args ...any)) {
-			// When the fallback font covers them, ✓ and → should reach
-			// the extracted text. When no fallback is registered (e.g.
-			// running on a bare container), pdftotext may extract
-			// nothing or replacement chars — the test still passes
-			// because we don't assert symbol presence in expectText.
-			txt := pdftotext(t, pdf)
-			// If we got "✓" through, also verify it's NOT mojibake
-			// (Identity-H font lookups can produce odd bytes when the
-			// glyph isn't found).
-			if strings.Contains(txt, "✓") && !strings.Contains(txt, "claim") {
-				fail("got ✓ but lost surrounding text — encoding issue")
-			}
-		},
 	}
 }
 
@@ -4623,10 +4616,8 @@ func caseTableHeaderRepeatsAtTopOfPage() verifyCase {
 		name:        "132_table_header_at_top_of_page",
 		description: "Repeating tblHeader appears at the top of each new page, before body rows",
 		build: func(t *testing.T, dir string) string {
-			// Build a 2-column table with 80 body rows, each row's cell
-			// containing enough text to wrap to 2-3 lines. Default A4
-			// page can fit ~30 such rows; 80 guarantees ≥ 2 pages of
-			// table content.
+			// Each 125 pt column wraps long cell text. Stretching these
+			// columns to page width used to lose three page breaks.
 			var rows strings.Builder
 			rows.WriteString(`<w:tbl>
       <w:tblGrid><w:gridCol w:w="2500"/><w:gridCol w:w="2500"/></w:tblGrid>
@@ -4643,32 +4634,15 @@ func caseTableHeaderRepeatsAtTopOfPage() verifyCase {
 			rows.WriteString(`</w:tbl>`)
 			return newDocx().Body(rows.String()).Write(t, dir)
 		},
-		// page count not asserted — depends on row heights
+		expectPages: 8,
 		custom: func(t *testing.T, pdf string, fail func(format string, args ...any)) {
-			pages := pdfPageCount(t, pdf)
-			if pages < 2 {
-				fail("table should span at least 2 pages, got %d", pages)
-				return
-			}
-			for p := 1; p <= pages; p++ {
-				txt := pdftotextRange(t, pdf, p, p)
-				if !strings.Contains(txt, "HEADER-LEFT") {
-					continue // page without table → no assertion
-				}
-				headerIdx := strings.Index(txt, "HEADER-LEFT")
-				// Find first body row on this page.
-				firstBodyIdx := -1
-				for i := 0; i < 80; i++ {
-					marker := fmt.Sprintf("row-%02d-left", i)
-					if idx := strings.Index(txt, marker); idx >= 0 {
-						if firstBodyIdx < 0 || idx < firstBodyIdx {
-							firstBodyIdx = idx
-						}
+			txt := checkTableHeaders(t, pdf, "HEADER-LEFT", "HEADER-RIGHT", fail)
+			for i := 0; i < 80; i++ {
+				for _, side := range []string{"left", "right"} {
+					marker := fmt.Sprintf("row-%02d-%s", i, side)
+					if n := strings.Count(txt, marker); n != 1 {
+						fail("%q appeared %d times, want once", marker, n)
 					}
-				}
-				if firstBodyIdx >= 0 && headerIdx > firstBodyIdx {
-					fail("page %d: header (idx %d) appears AFTER first body row (idx %d)",
-						p, headerIdx, firstBodyIdx)
 				}
 			}
 		},

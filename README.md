@@ -333,12 +333,16 @@ docker run --rm -v "$PWD":/work \
 | Numbered lists: decimal / lower-upper letter / lower-upper roman | ✅ |
 | Bullet lists with custom text or picture bullets | ✅ |
 | Multi-level lists + legal numbering (`w:isLgl`) + custom `start` | ✅ |
-| Tables: column widths, `gridSpan` merge, `vMerge` merge | ✅ |
+| Table grid widths, percentage sizing, `gridSpan` and `vMerge` merges | ✅ |
 | Multi-page tables with header-row repeat | ✅ |
 | Nested tables (table inside a cell) | ✅ |
 | Cell shading + per-edge borders (single / double / dashed / dotted) | ✅ |
 | Row `cantSplit` (keep row intact across page break) | ✅ |
 | Table styles (`w:tblStyle` + `w:tblLook` conditional emphasis) | ✅ |
+
+Tables with a complete `w:tblGrid` and no width or layout override keep
+their specified column widths. Oversized tables can still shrink to the
+available space. Explicit autofit and percentage widths remain supported.
 
 ### Images & graphics
 
@@ -467,25 +471,28 @@ consumers can still `type-assert` against `docx2pdf.Paragraph`,
 | Unit (parser + render) | 50+ | XML decoding, style resolution, list numbering, field codes, settings, VML, theme, borders |
 | Unit (CLI) | 2 | Directory walking, extension handling |
 | Public API smoke | 3 | Library is importable from outside the module |
-| End-to-end | 137 | `docx → PDF → pdftotext + pdfinfo + PNG` per case |
+| End-to-end | 142 | `docx → PDF → pdftotext + pdfinfo + PNG` per case |
 | Comprehensive integration | 1 | Single 30+ feature docx validated with pdftotext, bbox, PDF byte structure, and PNG pixel sampling |
 | Real-world corpus | 6 | Real Word docs from the docx4j project |
 | Crash resistance | 6 | Empty zip, malformed XML, circular `basedOn`, corrupt images, 500-deep nesting |
-| Golden image diff | all cases | Opt-in (`GOLDEN=1`); detects visual regressions via mean L1 pixel distance |
+| Golden image diff | 194 pages | Linux CI checks page names and mean L1 pixel distance at 100 DPI |
 | Fuzz | 2 | `FuzzDocxOpen` + `FuzzInMemoryDocx`, run via `-fuzz` flag |
 | Benchmarks | 4 | Parser + full pipeline at small/large scale |
 
 The end-to-end harness builds synthetic `.docx` files in memory, runs them
 through `Convert`, extracts text with `pdftotext`, asserts both content
 substrings and page geometry (via `pdfinfo`), and saves PNG snapshots for
-visual review (rendered with `pdftoppm`).
+visual review (rendered with `pdftoppm`). It uses [fixed test fonts](internal/verify/testdata/fonts/README.md).
+The screenshot check renders fresh PDFs, requires every expected page
+and permits a mean normalized RGB difference of at most 0.02. See the
+[contributor guide](CONTRIBUTING.md) for targeted snapshot updates.
 
 ```bash
 # All deterministic tests (~17 s with the comprehensive case)
 go test ./...
 
 # All tests including golden image diff
-GOLDEN=1 go test ./...
+GOLDEN=1 go test -count=1 ./...
 
 # Stress
 go test ./... -race           # race-clean

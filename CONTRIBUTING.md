@@ -17,10 +17,27 @@ macOS: `brew install poppler`):
 - `pdfinfo`   — page-count / page-size assertions
 - `pdftoppm`  — PNG snapshots for visual review
 
-The suite is skip-friendly: tests that need a TTF at `testdata/font.ttf`
-will `t.Skip()` if it's missing, so you can run `go test ./...` on a
-fresh clone and most of the unit + integration tests still pass. To run
-the full visual coverage, drop a sans-serif TTF at `testdata/font.ttf`.
+The [test fonts](internal/verify/testdata/fonts/README.md) are checked in.
+Ordinary tests skip Poppler-dependent checks if the tools are missing.
+An explicit snapshot run requires all three tools.
+
+```sh
+GOLDEN=1 go test -count=1 -run '^TestGoldenSnapshots$' ./internal/verify
+```
+
+Each run converts fresh documents into a temporary directory and checks
+the full set of page names before comparing pixels. Missing references,
+extra pages and deleted cases fail the check. Comparison never writes
+references. For a new case, inspect the PDF and PNGs from `TestVerifyAll`,
+then update just that case and review the Git diff.
+
+```sh
+UPDATE_GOLDEN=1 go test -count=1 -run '^TestGoldenSnapshots$/^999_your_thing$' ./internal/verify
+```
+
+The update replaces the selected cases' snapshots and removes their stale
+pages only after the selected documents pass their content checks. Review
+removed cases separately and delete their obsolete directories from Git.
 
 ## Project layout
 
@@ -64,7 +81,7 @@ go test ./internal/verify/ -run 'TestVerifyAll/999_your_thing' -v
 ```
 
 The test produces a PDF and PNG snapshots under
-`internal/verify/out/your_thing/` for visual review.
+`internal/verify/out/999_your_thing/` for visual review.
 
 ## Before submitting
 
@@ -72,11 +89,10 @@ The test produces a PDF and PNG snapshots under
 2. `go vet ./...` — required
 3. `go test ./... -race` — must pass
 4. `staticcheck ./...` — should pass (CI will warn but not fail)
+5. `GOLDEN=1 go test -count=1 -run '^TestGoldenSnapshots$' ./internal/verify` — runs in Linux CI
 
 Optional but appreciated:
 
-- `GOLDEN=1 go test ./internal/verify/` — confirms PNG-level rendering
-  matches the checked-in baselines
 - Update [README.md](README.md) feature table if you added a new ✅/⚠️
 - One regression test per feature/bug
 

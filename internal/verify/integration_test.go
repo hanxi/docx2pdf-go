@@ -19,7 +19,6 @@ func TestIntegrationKitchenSink(t *testing.T) {
 	requireTool(t, "pdfinfo")
 
 	dir := t.TempDir()
-	font := findFont(t)
 
 	red := makeSolidPNG(120, 80, color.RGBA{R: 200, G: 40, B: 40, A: 255})
 
@@ -180,7 +179,7 @@ func TestIntegrationKitchenSink(t *testing.T) {
 	in := d.Write(t, dir)
 	out := filepath.Join(dir, "kitchen_sink.pdf")
 	if err := docx2pdf.Convert(in, out, docx2pdf.Options{
-		FontRegular:     font,
+		FontRegular:     verifyLatin,
 		DefaultFontSize: 11,
 	}); err != nil {
 		t.Fatalf("Convert: %v", err)
@@ -240,7 +239,6 @@ func TestIntegrationRealCorpus(t *testing.T) {
 	requireTool(t, "pdfinfo")
 	requireTool(t, "pdftotext")
 
-	font := findFont(t)
 	docsDir, err := filepath.Abs("../../../docx4j/docs")
 	if err != nil || docsDir == "" {
 		t.Skip("no docx4j docs")
@@ -268,8 +266,8 @@ func TestIntegrationRealCorpus(t *testing.T) {
 			dir := t.TempDir()
 			out := filepath.Join(dir, "out.pdf")
 			err := docx2pdf.Convert(src, out, docx2pdf.Options{
-				FontRegular:  font,
-				FontFallback: font,
+				FontRegular:  verifyLatin,
+				FontFallback: verifyLatin,
 				Lenient:      true,
 			})
 			if err != nil {
@@ -299,7 +297,6 @@ func TestIntegrationRealCorpus(t *testing.T) {
 func TestIntegrationManyFootnotes(t *testing.T) {
 	requireTool(t, "pdftotext")
 	dir := t.TempDir()
-	font := findFont(t)
 
 	body := `<w:p><w:r><w:t xml:space="preserve">Multi-cited claim</w:t></w:r>`
 	for i := 2; i <= 11; i++ {
@@ -318,7 +315,7 @@ func TestIntegrationManyFootnotes(t *testing.T) {
 
 	in := newDocx().Body(body).Part("footnotes.xml", notes).Write(t, dir)
 	out := filepath.Join(dir, "many_fn.pdf")
-	if err := docx2pdf.Convert(in, out, docx2pdf.Options{FontRegular: font}); err != nil {
+	if err := docx2pdf.Convert(in, out, docx2pdf.Options{FontRegular: verifyLatin}); err != nil {
 		t.Fatalf("Convert: %v", err)
 	}
 	txt := pdftotext(t, out)
@@ -335,7 +332,6 @@ func TestIntegrationManyFootnotes(t *testing.T) {
 func TestIntegrationLongTableWithHeaderRepeat(t *testing.T) {
 	requireTool(t, "pdftotext")
 	dir := t.TempDir()
-	font := findFont(t)
 
 	var rows strings.Builder
 	rows.WriteString(`<w:tr><w:trPr><w:tblHeader/></w:trPr>
@@ -351,7 +347,7 @@ func TestIntegrationLongTableWithHeaderRepeat(t *testing.T) {
 
 	in := newDocx().Body(body).Write(t, dir)
 	out := filepath.Join(dir, "long_table.pdf")
-	if err := docx2pdf.Convert(in, out, docx2pdf.Options{FontRegular: font}); err != nil {
+	if err := docx2pdf.Convert(in, out, docx2pdf.Options{FontRegular: verifyLatin}); err != nil {
 		t.Fatalf("Convert: %v", err)
 	}
 	txt := pdftotext(t, out)

@@ -60,19 +60,8 @@ import (
 //	FEAT_BOOKMARK       Bookmark target (for internal-link annotation)
 //	FEAT_CJK_HAN        CJK rune (needs fallback font)
 //	FEAT_RTL_HE         Hebrew word (needs fallback font with Hebrew)
-//
-// The font requirements are honored when testdata/font.ttf exists AND a
-// fallback font is registered. CJK and RTL assertions are skipped when
-// the fallback isn't available, so the test still runs on bare CI.
 func TestComprehensiveScenario(t *testing.T) {
-	requireTool(t, "pdftotext")
-	requireTool(t, "pdfinfo")
-	requireTool(t, "pdftoppm")
-
-	fontPath := findFont(t)
-	if fontPath == "" {
-		t.Skip("testdata/font.ttf missing — comprehensive test needs a real TTF")
-	}
+	requireVerifyTools(t)
 
 	// Persist build artifacts under internal/verify/out/comprehensive/
 	// (rather than t.TempDir) so a human can open the PNGs afterward.
@@ -103,8 +92,9 @@ func TestComprehensiveScenario(t *testing.T) {
 
 	pdfPath := filepath.Join(dir, "comprehensive.pdf")
 	opts := convert.Options{
-		FontRegular:     fontPath,
-		FontFallback:    fontPath, // best-effort; CJK/RTL checks skip if glyphs missing
+		FontRegular:     verifyLatin,
+		FontFallback:    verifyCJK,
+		FontSymbol:      verifyCJK,
 		DefaultFontSize: 11,
 		PageNumbers:     false, // we control header/footer ourselves
 		SourceFilename:  "comprehensive.docx",

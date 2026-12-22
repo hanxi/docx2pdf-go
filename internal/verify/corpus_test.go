@@ -19,8 +19,6 @@ func TestRealWorldCorpus(t *testing.T) {
 	requireTool(t, "pdftotext")
 	requireTool(t, "pdfinfo")
 
-	fontPath := findFont(t)
-
 	docsDir, err := filepath.Abs("../../../docx4j/docs")
 	if err != nil {
 		t.Fatal(err)
@@ -61,8 +59,8 @@ func TestRealWorldCorpus(t *testing.T) {
 			dir := t.TempDir()
 			pdf := filepath.Join(dir, "out.pdf")
 			opts := convert.Options{
-				FontRegular:     fontPath,
-				FontFallback:    fontPath, // works for ASCII-heavy docs
+				FontRegular:     verifyLatin,
+				FontFallback:    verifyLatin, // works for ASCII-heavy docs
 				DefaultFontSize: 11,
 			}
 			if err := convert.Convert(src, pdf, opts); err != nil {
