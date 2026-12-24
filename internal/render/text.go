@@ -102,6 +102,8 @@ type atom struct {
 	// wider of the two halves so adjacent flow doesn't overlap.
 	eaTopText, eaBottomText       string
 	eaOpenBracket, eaCloseBracket string
+	// tones 记录改写成单层 ɑ 之后需要叠加绘制的声调符号（见 pinyin.go）。
+	tones []pinyinTone
 }
 
 // glowOffsets is the unit-vector ring used to stamp glow/outline halos
@@ -599,6 +601,7 @@ func (r *renderer) runsToAtoms(runs []docx.Run) []atom {
 			}
 			_ = r.applyFontFamily(run.Props, bufFamily)
 			text := buf.String()
+			var tones []pinyinTone
 			// In an RTL paragraph, an all-RTL word atom is laid out by
 			// Bidi reordering: when ANY rune is RTL or the paragraph
 			// is RTL we run a UAX#9 paragraph-level resolver on this
@@ -621,6 +624,9 @@ func (r *renderer) runsToAtoms(runs []docx.Run) []atom {
 			if r.paragraphRTL || hasRTLChar {
 				text = reorderBidi(text, r.paragraphRTL)
 				text = shapeArabic(text)
+			} else if rewritten, found := r.rewritePinyinTonedA(text, bufFamily, run.Props); len(found) > 0 {
+				// 带声调的 a 换成单层 ɑ，声调在绘制时叠加。
+				text, tones = rewritten, found
 			}
 			w, _ := r.pdf.MeasureTextWidth(text)
 			out = append(out, atom{
@@ -631,6 +637,7 @@ func (r *renderer) runsToAtoms(runs []docx.Run) []atom {
 				width:      w,
 				linkRID:    run.LinkURL,
 				linkAnchor: run.LinkAnchor,
+				tones:      tones,
 			})
 			buf.Reset()
 			bufFamily = ""
@@ -1118,6 +1125,9 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment, shading string
 					r.pdf.SetY(topY)
 					_ = r.pdf.Cell(nil, a.text)
 				}
+				// 声调在主文本与 faux bold 之后统一叠加一次：特效通道
+				// （3D/glow/outline/reflection）只是同一文本的影子，不带声调。
+				r.drawPinyinTones(a, cx, topY)
 				if a.props.Underline || a.props.Strike || a.props.DStrike {
 					r.pdf.SetStrokeColor(0, 0, 0)
 					if a.props.Color != "" {
@@ -1637,7 +1647,7 @@ func (r *renderer) splitWordAtomByHyphenation(a atom, maxW float64) []atom {
 	// Pick the LARGEST head that fits, so we keep maximal text on the
 	// current line. Word's preference is identical.
 	bestHead, bestTail := "", ""
-	bestHeadW := 0.0
+	bestHeadW, bestK := 0.0, 0
 	for i := len(breaks) - 1; i >= 0; i-- {
 		k := breaks[i]
 		head := a.text[:k] + "-"
@@ -1646,6 +1656,7 @@ func (r *renderer) splitWordAtomByHyphenation(a atom, maxW float64) []atom {
 			bestHead = head
 			bestTail = a.text[k:]
 			bestHeadW = hw
+			bestK = k
 			break
 		}
 	}
@@ -1653,9 +1664,11 @@ func (r *renderer) splitWordAtomByHyphenation(a atom, maxW float64) []atom {
 		return nil
 	}
 	tailW, _ := r.pdf.MeasureTextWidth(bestTail)
+	// 声调按字符重新分配到 head / tail，索引平移到各自文本的起点。
+	headRunes := len([]rune(a.text[:bestK]))
 	return []atom{
-		{kind: atomWord, text: bestHead, props: a.props, fontFamily: a.fontFamily, width: bestHeadW, linkRID: a.linkRID, linkAnchor: a.linkAnchor},
-		{kind: atomWord, text: bestTail, props: a.props, fontFamily: a.fontFamily, width: tailW, linkRID: a.linkRID, linkAnchor: a.linkAnchor},
+		{kind: atomWord, text: bestHead, props: a.props, fontFamily: a.fontFamily, width: bestHeadW, linkRID: a.linkRID, linkAnchor: a.linkAnchor, tones: reindexTones(a.tones, 0, headRunes)},
+		{kind: atomWord, text: bestTail, props: a.props, fontFamily: a.fontFamily, width: tailW, linkRID: a.linkRID, linkAnchor: a.linkAnchor, tones: reindexTones(a.tones, headRunes, len([]rune(a.text)))},
 	}
 }
 
@@ -1668,7 +1681,7 @@ func (r *renderer) splitWordAtomByRune(a atom) []atom {
 	_ = r.applyFontFamily(a.props, a.fontFamily)
 	runes := []rune(a.text)
 	out := make([]atom, 0, len(runes))
-	for _, rn := range runes {
+	for i, rn := range runes {
 		s := string(rn)
 		w, _ := r.pdf.MeasureTextWidth(s)
 		out = append(out, atom{
@@ -1679,6 +1692,7 @@ func (r *renderer) splitWordAtomByRune(a atom) []atom {
 			width:      w,
 			linkRID:    a.linkRID,
 			linkAnchor: a.linkAnchor,
+			tones:      reindexTones(a.tones, i, i+1),
 		})
 	}
 	return out

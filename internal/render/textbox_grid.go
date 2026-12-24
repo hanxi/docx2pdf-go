@@ -1,7 +1,6 @@
 package render
 
 import (
-	"strings"
 	"unicode"
 
 	"github.com/hanxi/docx2pdf-go/internal/docx"
@@ -14,6 +13,8 @@ type gridLetter struct {
 	props       docx.RunProps
 	family      string
 	x, baseline float64
+	// tone 是叠加在单层 ɑ 上方的声调符号，0 表示没有。
+	tone rune
 }
 
 // 原字体缺失时，连续空格的宽度不能再代表练习格间距。
@@ -49,8 +50,33 @@ func (r *renderer) gridLetterPositions(s *docx.VMLShape) []gridLetter {
 		letter := &letters[i]
 		family := r.selectFont(letter.props)
 		// 有实际文档字体时保留作者的字距和基线。
-		if strings.HasPrefix(family, "doc-name-") || strings.HasPrefix(family, embFamilyPrefix) {
+		if isResolvedFontFamily(family) {
 			return nil
+		}
+		ch := []rune(letter.text)[0]
+		// 练习格里的 a 靠“汉语拼音”字体画成单层字形，字体缺失时回退字体
+		// 画出双层 a，与同一页其它位置的 ɑ 不一致。只改写声明了拼音字体的
+		// run，英文书写练习里的 a 保持原样；带声调的 a 同时要求字体有对应
+		// 的组合符号。
+		mark, toned := pinyinToneMarks[ch]
+		if r.pinyinRun(letter.props) && (ch == 'a' || toned) {
+			if alphaFamily, ok := r.singleStoreAFamily(family); ok {
+				markOK := !toned
+				if toned {
+					if alphaFace := r.familyFace(alphaFamily); alphaFace != nil {
+						if glyph, err := alphaFace.GlyphIndex(nil, mark); err == nil && glyph != 0 {
+							markOK = true
+						}
+					}
+				}
+				if markOK {
+					family, ch = alphaFamily, pinyinSingleStoreA
+					letter.text = string(pinyinSingleStoreA)
+					if toned {
+						letter.tone = mark
+					}
+				}
+			}
 		}
 		face := r.familyFace(family)
 		if face == nil {
@@ -78,7 +104,7 @@ func (r *renderer) gridLetterPositions(s *docx.VMLShape) []gridLetter {
 		if err != nil {
 			return nil
 		}
-		glyph, err := face.GlyphIndex(nil, []rune(letter.text)[0])
+		glyph, err := face.GlyphIndex(nil, ch)
 		if err != nil || glyph == 0 {
 			return nil
 		}
@@ -150,6 +176,26 @@ func (r *renderer) squareGridLetterPositions(letters []gridLetter, cells []docx.
 	return letters
 }
 
+// singleStoreAFamily 返回能画出单层 ɑ（U+0251）的字体族：先用 run
+// 选中的字体族，缺失时再试兜底字体族。都没有该字形时返回 false，
+// 保留原来的双层 a。
+func (r *renderer) singleStoreAFamily(family string) (string, bool) {
+	candidates := []string{family}
+	if r.fonts[fallbackFamily] {
+		candidates = append(candidates, fallbackFamily)
+	}
+	for _, candidate := range candidates {
+		face := r.familyFace(candidate)
+		if face == nil {
+			continue
+		}
+		if glyph, err := face.GlyphIndex(nil, 'ɑ'); err == nil && glyph != 0 {
+			return candidate, true
+		}
+	}
+	return family, false
+}
+
 func centerGridGlyph(bounds fixed.Rectangle26_6, cell docx.TextGridCell) (float64, float64) {
 	return (cell.LeftPt+cell.RightPt)/2 - float64(bounds.Min.X+bounds.Max.X)/128,
 		(cell.TopPt+cell.BottomPt)/2 - float64(bounds.Min.Y+bounds.Max.Y)/128
@@ -167,6 +213,16 @@ func (r *renderer) drawGridLetters(s *docx.VMLShape, left, top float64) bool {
 		r.pdf.SetX(left + letter.x)
 		r.pdf.SetY(top + letter.baseline)
 		_ = r.pdf.Text(letter.text)
+		if letter.tone == 0 {
+			continue
+		}
+		dx, lift, ok := r.pinyinToneOffset(r.familyFace(letter.family), []rune(letter.text)[0], letter.tone, r.effectiveFontSize(letter.props))
+		if !ok {
+			continue
+		}
+		r.pdf.SetX(left + letter.x + dx)
+		r.pdf.SetY(top + letter.baseline - lift)
+		_ = r.pdf.Text(string(letter.tone))
 	}
 	return true
 }
