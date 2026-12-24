@@ -979,6 +979,13 @@ type Run struct {
 	AnchorAlignH, AnchorAlignV       string
 	AnchorOffsetXPt, AnchorOffsetYPt float64
 	AnchorWrap                       string // "", "none", "square", "tight", "through", "topAndBottom"
+	// AnchorBehindDoc mirrors wp:anchor@behindDoc — the drawing is painted
+	// behind the text layer, so anything anchored in front of it (a group
+	// of practice grids, say) must not be covered by it.
+	AnchorBehindDoc bool
+	// AnchorRelativeHeight mirrors wp:anchor@relativeHeight — the z-order
+	// key among overlapping anchors; larger wins.
+	AnchorRelativeHeight int
 	// AnchorWrapPolygon carries the wp:wrapPolygon path on wp:wrapTight /
 	// wp:wrapThrough. Coordinates are unscaled integers in the polygon's
 	// own coordinate space; the renderer scales them by 21600 to obtain
@@ -1293,16 +1300,25 @@ type VMLShape struct {
 	WidthPt              float64
 	HeightPt             float64
 	FillColor            string
-	StrokeColor          string
-	StrokeWeightPt       float64
-	Points               string // for v:polyline
-	CornerArc            float64
-	TextBox              string
+	// NoFill mirrors an explicit <a:noFill/> on the shape body. Word
+	// authors text boxes as a no-fill rect, and the renderer must not
+	// fall back to a default outline for them.
+	NoFill      bool
+	StrokeColor string
+	// NoStroke mirrors an explicit <a:noFill/> inside <a:ln> — the shape
+	// declares that it has no outline at all.
+	NoStroke       bool
+	StrokeWeightPt float64
+	Points         string // for v:polyline
+	CornerArc      float64
+	TextBox        string
 	// TextBoxBlocks, when non-nil, holds the parsed paragraph/table tree
 	// from the shape's <w:txbxContent>. The renderer prefers this over
 	// TextBox when present so bold/italic/lists/nested-tables inside the
 	// text box survive into the PDF instead of being flattened to one line.
 	TextBoxBlocks []Block
+	// TextGrid 是同组图片中的四线练习格，供缺失字体时定位字母。
+	TextGrid *TextBoxGrid
 	// Chart, when non-nil, declares this shape is a chart placeholder
 	// the renderer should paint as a real bar/pie/line graphic. Set on
 	// shapes synthesized from a chart drawing reference (c:chart r:id).

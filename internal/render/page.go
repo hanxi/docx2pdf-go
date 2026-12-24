@@ -2,6 +2,7 @@ package render
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -474,6 +475,15 @@ func (r *renderer) applyLineHeight(natural float64) float64 {
 // A multiple like 1.15 scales the line's text. An inline drawing already
 // has a physical height, so the multiple must not enlarge that height.
 func (r *renderer) lineHeightWithPicture(natural, picture float64) float64 {
+	// 多倍行距以网格的单倍行距为基准；先乘倍数再向上取整会把
+	// 1.25/1.3 倍错误地扩成两倍网格，导致整篇文档提前分页。
+	multiple := r.lineHeight.Rule == "auto" && r.lineHeight.Mul > 0
+	grid := (r.activeDocGrid.Type == "lines" || r.activeDocGrid.Type == "linesAndChars") &&
+		r.activeDocGrid.LinePitch > 0 && r.lineHeight.Rule != "exact"
+	if grid && multiple {
+		pitch := float64(r.activeDocGrid.LinePitch) / 20
+		natural = math.Ceil(natural/pitch-1e-9) * pitch
+	}
 	var h float64
 	switch r.lineHeight.Rule {
 	case "exact":
@@ -502,8 +512,7 @@ func (r *renderer) lineHeightWithPicture(natural, picture float64) float64 {
 	}
 	// docGrid snap: only for the line-grid modes ("lines" or
 	// "linesAndChars"). The pitch is in 1/20 pt units.
-	if (r.activeDocGrid.Type == "lines" || r.activeDocGrid.Type == "linesAndChars") &&
-		r.activeDocGrid.LinePitch > 0 && r.lineHeight.Rule != "exact" {
+	if grid && !multiple {
 		pitch := float64(r.activeDocGrid.LinePitch) / 20.0
 		if pitch > 0 {
 			// Snap upward to the next whole pitch step.

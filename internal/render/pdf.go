@@ -730,20 +730,28 @@ func RenderWriter(doc *docx.Document, w io.Writer, opts Options) error {
 type renderer struct {
 	vectorTemplates map[string]vectorTemplate
 
-	pdf               *gopdf.GoPdf
-	doc               *docx.Document
-	opts              Options
-	pageW             float64
-	pageH             float64
-	marL              float64
-	marR              float64
-	marT              float64
-	marB              float64
-	contentW          float64
-	cursorY           float64
-	fonts             map[string]bool // registered font names
-	namedFonts        map[namedFontKey]string
-	namedCoverage     map[string]*sfnt.Font
+	pdf           *gopdf.GoPdf
+	doc           *docx.Document
+	opts          Options
+	pageW         float64
+	pageH         float64
+	marL          float64
+	marR          float64
+	marT          float64
+	marB          float64
+	contentW      float64
+	cursorY       float64
+	fonts         map[string]bool // registered font names
+	namedFonts    map[namedFontKey]string
+	namedCoverage map[string]*sfnt.Font
+	// fontSources keeps the raw bytes of every face registered from a path
+	// or from AddTTFFontData, so metric lookups (ascent / line height) work
+	// for the default, bold, italic, heading, fallback and symbol families
+	// too — not just for named / embedded faces.
+	fontSources map[string][]byte
+	// familyFaces caches the parsed sfnt face per family (nil entries cache
+	// faces that failed to parse).
+	familyFaces       map[string]*sfnt.Font
 	fallbackBold      *sfnt.Font
 	listContinuations map[int]int
 	counters          map[int]map[int]int // numId → level → next counter value

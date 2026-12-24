@@ -2,6 +2,7 @@ package render
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/hanxi/docx2pdf-go/internal/docx"
@@ -57,6 +58,7 @@ func (r *renderer) loadFont(family, path string) error {
 		return fmt.Errorf("empty path")
 	}
 	if path == embeddedFontSentinel {
+		r.rememberFontSource(family, embeddedRegularFont)
 		return r.pdf.AddTTFFontData(family, embeddedRegularFont)
 	}
 	if looksLikeTTC(path) {
@@ -64,9 +66,59 @@ func (r *renderer) loadFont(family, path string) error {
 		if err != nil {
 			return fmt.Errorf("extract ttc face 0: %w", err)
 		}
+		r.rememberFontSource(family, data)
 		return r.pdf.AddTTFFontData(family, data)
 	}
+	if data, err := os.ReadFile(path); err == nil {
+		r.rememberFontSource(family, data)
+	}
 	return r.pdf.AddTTFFont(family, path)
+}
+
+// rememberFontSource keeps the face bytes so metric lookups can parse them
+// lazily. Registration failures are not fatal — the face simply has no
+// metrics and callers fall back to estimates.
+func (r *renderer) rememberFontSource(family string, data []byte) {
+	if r.fontSources == nil {
+		r.fontSources = make(map[string][]byte)
+	}
+	r.fontSources[family] = data
+}
+
+// familyFace returns the parsed sfnt face for a registered family, or nil
+// when the bytes are unavailable or unparsable.
+func (r *renderer) familyFace(family string) *sfnt.Font {
+	if r.familyFaces == nil {
+		r.familyFaces = make(map[string]*sfnt.Font)
+	}
+	if face, ok := r.familyFaces[family]; ok {
+		return face
+	}
+	var face *sfnt.Font
+	if known := r.namedCoverage[family]; known != nil {
+		face = known
+	} else if data := r.fontSources[family]; len(data) > 0 {
+		if parsed, err := sfnt.Parse(data); err == nil {
+			face = parsed
+		}
+	}
+	r.familyFaces[family] = face
+	return face
+}
+
+// fontAscentPt returns the distance from a line's top edge to its baseline,
+// using the face's own ascent the way Word does. Falls back to the historical
+// 0.8em estimate when the face has no usable metrics.
+func (r *renderer) fontAscentPt(size float64, family string) float64 {
+	if size <= 0 {
+		size = r.opts.DefaultFontSize
+	}
+	if face := r.familyFace(family); face != nil {
+		if metrics, err := face.Metrics(nil, fixed.Int26_6(size*64), font.HintingNone); err == nil && metrics.Ascent > 0 {
+			return float64(metrics.Ascent) / 64
+		}
+	}
+	return size * 0.8
 }
 
 // tryLoadOptionalFont attempts to load an optional face (bold/italic/

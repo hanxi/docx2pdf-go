@@ -51,9 +51,12 @@ func drawVMLShape(r *renderer, s *docx.VMLShape, x, y, w, h float64) {
 		drawShapeGlow(r, s, left, top, right, bottom)
 	}
 
-	hasFill := s.FillColor != ""
-	hasStroke := s.StrokeColor != ""
-	if !hasFill && !hasStroke {
+	hasFill := s.FillColor != "" && !s.NoFill
+	hasStroke := s.StrokeColor != "" && !s.NoStroke
+	if !hasFill && !hasStroke && !s.NoStroke {
+		// A shape that declares neither a fill nor a line still gets a
+		// default outline so it reads as a box — unless the source
+		// explicitly asked for no line (Word's text boxes do).
 		hasStroke = true
 	}
 
@@ -65,7 +68,7 @@ func drawVMLShape(r *renderer, s *docx.VMLShape, x, y, w, h float64) {
 	// Gradient fill: rasterize as horizontal/vertical stripes (approximation).
 	// We still set the solid fill state below so non-gradient code paths
 	// keep working; gradient stripes paint over the rect afterwards.
-	hasGradient := s.GradientKind != "" && len(s.GradientStops) >= 2
+	hasGradient := s.GradientKind != "" && len(s.GradientStops) >= 2 && !s.NoFill
 
 	stroke := s.StrokeColor
 	if !hasStroke {
@@ -121,7 +124,7 @@ func drawVMLShape(r *renderer, s *docx.VMLShape, x, y, w, h float64) {
 	// background color via FillColor) but before the stroke. Only kicks
 	// in for simple rectangular shapes; complex paths fall back to the
 	// average color the parser already wrote into FillColor.
-	if s.Pattern != nil && (s.Kind == "rect" || s.Kind == "roundrect" || s.Kind == "") {
+	if s.Pattern != nil && !s.NoFill && (s.Kind == "rect" || s.Kind == "roundrect" || s.Kind == "") {
 		drawPatternTile(r, s.Pattern, left, top, right, bottom)
 	}
 
@@ -806,6 +809,9 @@ func shapeBodyInsets(s *docx.VMLShape) (l, t, r, b float64) {
 // formatting) when present, falling back to the flat string for shapes
 // whose textbox content didn't survive structured parsing.
 func drawShapeBoxContent(r *renderer, s *docx.VMLShape, left, top, right, bottom float64) {
+	if r.drawGridLetters(s, left, top) {
+		return
+	}
 	// Apply a:bodyPr insets: tighten the drawable box per shape config.
 	lIns, tIns, rIns, bIns := shapeBodyInsets(s)
 	innerLeft := left + lIns
@@ -1592,6 +1598,9 @@ func drawCustomPath(r *renderer, path string, left, top, right, bottom float64, 
 }
 
 func drawShapeRect(r *renderer, left, top, right, bottom float64, fill, stroke bool) {
+	if !fill && !stroke {
+		return
+	}
 	mode := ""
 	switch {
 	case fill && stroke:
@@ -1683,24 +1692,21 @@ func stampShapeText(r *renderer, text string, left, top, right, bottom float64) 
 // the box is the author's responsibility in Word; growing the shape on
 // overflow would push surrounding flow content out of place.
 func stampShapeBlocks(r *renderer, blocks []docx.Block, left, top, right, bottom float64) {
-	const pad = 2.0
-	innerLeft := left + pad
-	innerRight := right - pad
-	innerTop := top + pad
-	innerBottom := bottom - pad
-	if innerRight <= innerLeft || innerBottom <= innerTop {
+	// The caller already applied the a:bodyPr insets; Word adds nothing else,
+	// so an extra padding here would shift every textbox line upward.
+	if right <= left || bottom <= top {
 		return
 	}
-	y := innerTop
+	y := top
 	for _, b := range blocks {
-		if y >= innerBottom {
+		if y >= bottom {
 			return
 		}
 		switch v := b.(type) {
 		case docx.Paragraph:
-			y = drawShapeParagraph(r, v, innerLeft, y, innerRight, innerBottom)
+			y = drawShapeParagraph(r, v, left, y, right, bottom)
 		case docx.Table:
-			y = drawShapeTableSummary(r, v, innerLeft, y, innerRight, innerBottom)
+			y = drawShapeTableSummary(r, v, left, y, right, bottom)
 		}
 	}
 }
@@ -1788,19 +1794,30 @@ func drawShapeParagraph(r *renderer, p docx.Paragraph, left, y, right, bottom fl
 	}
 	// Paint.
 	for _, line := range lines {
-		// Compute line height as the max run size on the line.
+		// Line box = the tallest run's natural line height; the baseline sits
+		// one ascent below the box top, which is how Word places the first
+		// line inside a text box.
 		lh := 0.0
+		ascent := 0.0
 		totalW := 0.0
 		for _, lr := range line {
-			h := lineHeightFor(r, lr.props)
-			if h > lh {
+			family := r.selectFont(lr.props)
+			size := lr.props.FontSize
+			if size == 0 {
+				size = r.opts.DefaultFontSize
+			}
+			if h := r.fontLineHeight(size, family); h > lh {
 				lh = h
+			}
+			if a := r.fontAscentPt(size, family); a > ascent {
+				ascent = a
 			}
 			totalW += lr.w
 		}
 		if y+lh > bottom {
 			return y
 		}
+		baseline := y + ascent
 		// Horizontal offset for alignment.
 		x := left
 		switch p.Alignment {
@@ -1817,8 +1834,10 @@ func drawShapeParagraph(r *renderer, p docx.Paragraph, left, y, right, bottom fl
 				continue
 			}
 			r.pdf.SetX(x)
-			r.pdf.SetY(y)
-			_ = r.pdf.Cell(nil, lr.text)
+			// Text() treats the current Y as the baseline, so the glyphs land
+			// where Word puts them instead of on gopdf's cell-top convention.
+			r.pdf.SetY(baseline)
+			_ = r.pdf.Text(lr.text)
 			x += lr.w
 		}
 		y += lh
@@ -1900,7 +1919,7 @@ func lineHeightFor(r *renderer, p docx.RunProps) float64 {
 	if sz == 0 {
 		sz = r.opts.DefaultFontSize
 	}
-	return sz * 1.2
+	return r.fontLineHeight(sz, r.selectFont(p))
 }
 
 func truncateTextRender(s string, max int) string {

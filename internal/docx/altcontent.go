@@ -138,32 +138,39 @@ func decodeRunAltBranch(dec *xml.Decoder, start xml.StartElement, rp RunProps, d
 				if err != nil {
 					return nil, err
 				}
-				if di.RID != "" {
+				// Grouped drawings carry their children at their own
+				// positions; emit one run per child so nothing is
+				// stretched over the group box or dumped inline.
+				if groupRuns := groupChildRuns(di, rp, doc); len(groupRuns) > 0 {
+					out = append(out, groupRuns...)
+				} else if di.RID != "" {
 					out = append(out, Run{
-						ImageID:             di.RID,
-						ImageWidthPt:        di.WPt,
-						ImageHeightPt:       di.HPt,
-						CropTopPct:          di.CropT,
-						CropBottomPct:       di.CropB,
-						CropLeftPct:         di.CropL,
-						CropRightPct:        di.CropR,
-						ImageAnchored:       di.IsAnchor,
-						AnchorAlignH:        di.PosH.Align,
-						AnchorAlignV:        di.PosV.Align,
-						AnchorOffsetXPt:     di.PosH.OffsetPt(),
-						AnchorOffsetYPt:     di.PosV.OffsetPt(),
-						AnchorWrap:          di.WrapType,
-						AnchorWrapPolygon:   di.WrapPolygon,
-						AnchorSimplePosUsed: di.SimplePosUsed,
-						AnchorSimplePosXPt:  di.SimplePosXPt,
-						AnchorSimplePosYPt:  di.SimplePosYPt,
-						Props:               rp,
+						ImageID:              doc.mediaID(di.RID),
+						ImageWidthPt:         di.WPt,
+						ImageHeightPt:        di.HPt,
+						CropTopPct:           di.CropT,
+						CropBottomPct:        di.CropB,
+						CropLeftPct:          di.CropL,
+						CropRightPct:         di.CropR,
+						ImageAnchored:        di.IsAnchor,
+						AnchorAlignH:         di.PosH.Align,
+						AnchorAlignV:         di.PosV.Align,
+						AnchorOffsetXPt:      di.PosH.OffsetPt(),
+						AnchorOffsetYPt:      di.PosV.OffsetPt(),
+						AnchorWrap:           di.WrapType,
+						AnchorBehindDoc:      di.BehindDoc,
+						AnchorRelativeHeight: di.RelativeHeight,
+						AnchorWrapPolygon:    di.WrapPolygon,
+						AnchorSimplePosUsed:  di.SimplePosUsed,
+						AnchorSimplePosXPt:   di.SimplePosXPt,
+						AnchorSimplePosYPt:   di.SimplePosYPt,
+						Props:                rp,
 					})
-				}
-				if di.TxbxText != "" {
-					trp := rp
-					trp.Italic = true
-					out = append(out, Run{Text: di.TxbxText, Props: trp})
+					if di.TxbxText != "" {
+						trp := rp
+						trp.Italic = true
+						out = append(out, Run{Text: di.TxbxText, Props: trp})
+					}
 				}
 				// SmartArt fallback: when the Choice carried a diagram
 				// reference but no rastered preview, surface the diagram
@@ -195,7 +202,7 @@ func decodeRunAltBranch(dec *xml.Decoder, start xml.StartElement, rp RunProps, d
 				}
 				if vi.RID != "" {
 					out = append(out, Run{
-						ImageID:       vi.RID,
+						ImageID:       doc.mediaID(vi.RID),
 						ImageWidthPt:  vi.WPt,
 						ImageHeightPt: vi.HPt,
 						Props:         rp,

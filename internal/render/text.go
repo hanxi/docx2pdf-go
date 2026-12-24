@@ -3,6 +3,7 @@ package render
 import (
 	"image"
 	"math"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -51,6 +52,14 @@ type atom struct {
 	// inline cursor — legacy Word 2003 positioning.
 	anchorSimplePosUsed                    bool
 	anchorSimplePosXPt, anchorSimplePosYPt float64
+	// behind mirrors wp:anchor@behindDoc — the drawing belongs to the
+	// layer under the text, so it is painted before anything anchored in
+	// front of it. zOrder mirrors wp:anchor@relativeHeight and orders
+	// overlapping drawings inside one layer.
+	behind bool
+	zOrder int
+	// drawn marks an atom the behind-the-text pre-pass already painted.
+	drawn bool
 	// imageRotationDeg / imageFlipH / imageFlipV mirror a:xfrm on the
 	// source drawing. Applied at draw time around the image's bounding
 	// box.
@@ -370,6 +379,8 @@ func (r *renderer) runsToAtoms(runs []docx.Run) []atom {
 				anchorSimplePosUsed: run.AnchorSimplePosUsed,
 				anchorSimplePosXPt:  run.AnchorSimplePosXPt,
 				anchorSimplePosYPt:  run.AnchorSimplePosYPt,
+				behind:              run.AnchorBehindDoc,
+				zOrder:              run.AnchorRelativeHeight,
 				linkRID:             run.LinkURL,
 				linkAnchor:          run.LinkAnchor,
 			})
@@ -531,6 +542,8 @@ func (r *renderer) runsToAtoms(runs []docx.Run) []atom {
 				anchorSimplePosUsed: run.AnchorSimplePosUsed,
 				anchorSimplePosXPt:  run.AnchorSimplePosXPt,
 				anchorSimplePosYPt:  run.AnchorSimplePosYPt,
+				behind:              run.AnchorBehindDoc,
+				zOrder:              run.AnchorRelativeHeight,
 				imageRotationDeg:    run.ImageRotationDeg,
 				imageFlipH:          run.ImageFlipH,
 				imageFlipV:          run.ImageFlipV,
@@ -751,6 +764,11 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment, shading string
 	var line []atom
 	var lineW float64
 	var lineMaxH float64
+
+	// Drawings anchored behind the text layer are painted first so an
+	// in-front drawing that precedes them in document order still lands
+	// on top of them.
+	r.drawBehindAnchors(atoms)
 
 	// Hanging indent: the first physical line gets `hang` extra width and
 	// starts `hang` to the left. Captured once here so it can't change
@@ -1297,6 +1315,11 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment, shading string
 	}
 
 	for _, a := range atoms {
+		if a.drawn {
+			// Painted by the behind-the-text pre-pass; it must not take
+			// part in flow layout a second time.
+			continue
+		}
 		if a.kind == atomBreak {
 			if err := flush(true); err != nil {
 				return err
@@ -1648,13 +1671,7 @@ func (r *renderer) drawFloatingShapeWithWrap(a *atom) {
 	case "right", "outside":
 		side = "right"
 	}
-	// If a band is already active, start this shape below the previous
-	// one so they don't overlap visually.
-	shapeTop := r.cursorY
-	if r.floatBand != nil && r.cursorY < r.floatBand.bottomY {
-		shapeTop = r.floatBand.bottomY
-	}
-	var imgX float64
+	var imgX, shapeTop float64
 	if a.anchorSimplePosUsed {
 		// Legacy absolute placement. Override side selection too — the
 		// band's side is decided by which half of the page the simplePos
@@ -1677,9 +1694,17 @@ func (r *renderer) drawFloatingShapeWithWrap(a *atom) {
 		// is specified (especially in templates exported from web editors)
 		// so honoring it keeps captions/portraits aligned with the source.
 		imgX += a.anchorOffsetXPt
-		shapeTop += a.anchorOffsetYPt
+		shapeTop = r.cursorY + a.anchorOffsetYPt
 		if a.anchorAlignH == "" && imgX+a.width/2 > r.marL+r.contentW/2 {
 			side = "right"
+		}
+		// A previous floating shape only pushes this one down when the two
+		// actually collide — anchors that sit side by side keep the vertical
+		// position the source asked for.
+		if band := r.floatBand; band != nil &&
+			shapeTop < band.bottomY && shapeTop+a.height > band.topY &&
+			imgX < band.rightX && imgX+a.width > band.leftX {
+			shapeTop = band.bottomY
 		}
 	}
 	if a.kind == atomImage {
@@ -1738,6 +1763,56 @@ func buildWrapPolygon(pts []docx.WrapPathPoint, leftX, topY, w, h float64) ([]po
 		out = append(out, polyVertex{x: px, y: py})
 	}
 	return out, minY, maxY
+}
+
+// drawBehindAnchors paints the floating drawings that sit behind the text
+// layer (wp:anchor@behindDoc="1") before the paragraph's own content, so an
+// in-front drawing that precedes them in document order still lands on top of
+// them. Inside the layer, drawings are painted lowest relativeHeight first.
+//
+// Only the two placement paths that don't reserve flow space of their own are
+// handled here — wrap none / behind / through, and square / tight anchored to
+// a side. A behind drawing that asks for top-and-bottom flow space keeps its
+// document-order position so the line reservation is unchanged.
+func (r *renderer) drawBehindAnchors(atoms []atom) {
+	var pending []int
+	for i := range atoms {
+		a := &atoms[i]
+		if !a.anchored || !a.behind || a.drawn {
+			continue
+		}
+		if a.kind != atomImage && a.kind != atomVMLShape {
+			continue
+		}
+		switch a.anchorWrap {
+		case "", "none", "behind", "through":
+		case "square", "tight":
+			side := a.anchorAlignH == "left" || a.anchorAlignH == "right" ||
+				a.anchorAlignH == "inside" || a.anchorAlignH == "outside"
+			if !side && a.anchorOffsetXPt == 0 {
+				continue
+			}
+		default:
+			continue
+		}
+		pending = append(pending, i)
+	}
+	if len(pending) == 0 {
+		return
+	}
+	sort.SliceStable(pending, func(i, j int) bool {
+		return atoms[pending[i]].zOrder < atoms[pending[j]].zOrder
+	})
+	for _, idx := range pending {
+		a := &atoms[idx]
+		switch a.anchorWrap {
+		case "square", "tight":
+			r.drawFloatingShapeWithWrap(a)
+		default:
+			r.drawFloatingShapeBehind(a)
+		}
+		a.drawn = true
+	}
 }
 
 // drawFloatingShapeBehind paints a wp:anchor image whose wrap is

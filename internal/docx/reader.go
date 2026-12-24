@@ -4707,7 +4707,16 @@ func decodeRun(dec *xml.Decoder, start xml.StartElement, paraRPr RunProps, doc *
 				if err != nil {
 					return nil, err
 				}
-				if di.RID != "" {
+				if groupRuns := groupChildRuns(di, rp, doc); len(groupRuns) > 0 {
+					// Grouped drawing: every child carries its own
+					// position inside the group, so emit one run per
+					// child instead of stretching a single image over
+					// the whole group and dumping the group's text
+					// boxes into the paragraph flow.
+					atoms = append(atoms, groupRuns...)
+					di.TxbxText = ""
+					di.TxbxBlocks = nil
+				} else if di.RID != "" {
 					// wp:wrapTopAndBottom forces line breaks above and
 					// below the image so surrounding text doesn't sit
 					// next to it. Other wrap modes (square / tight /
@@ -4726,38 +4735,40 @@ func decodeRun(dec *xml.Decoder, start xml.StartElement, paraRPr RunProps, doc *
 						di.WrapType = "behind"
 					}
 					atoms = append(atoms, Run{
-						ImageID:             doc.mediaID(di.RID),
-						ImageWidthPt:        di.WPt,
-						ImageHeightPt:       di.HPt,
-						ImageRotationDeg:    di.RotationDeg,
-						ImageFlipH:          di.FlipH,
-						ImageFlipV:          di.FlipV,
-						CropTopPct:          di.CropT,
-						CropBottomPct:       di.CropB,
-						CropLeftPct:         di.CropL,
-						CropRightPct:        di.CropR,
-						ImageEffects:        di.ImageEffects,
-						ImageAnchored:       di.IsAnchor,
-						AnchorAlignH:        di.PosH.Align,
-						AnchorAlignV:        di.PosV.Align,
-						AnchorOffsetXPt:     di.PosH.OffsetPt(),
-						AnchorOffsetYPt:     di.PosV.OffsetPt(),
-						AnchorWrap:          di.WrapType,
-						AnchorWrapPolygon:   di.WrapPolygon,
-						AnchorSimplePosUsed: di.SimplePosUsed,
-						AnchorSimplePosXPt:  di.SimplePosXPt,
-						AnchorSimplePosYPt:  di.SimplePosYPt,
-						ImagePctWidth:       di.PctWidth,
-						ImagePctHeight:      di.PctHeight,
-						ImagePctRelFromH:    di.RelFromH,
-						ImagePctRelFromV:    di.RelFromV,
-						AltText:             di.AltText,
-						LinkURL:             di.HyperlinkRID,
-						LinkAnchor:          di.HyperlinkAnchor,
-						LinkTooltip:         di.HyperlinkTooltip,
-						Props:               rp,
+						ImageID:              doc.mediaID(di.RID),
+						ImageWidthPt:         di.WPt,
+						ImageHeightPt:        di.HPt,
+						ImageRotationDeg:     di.RotationDeg,
+						ImageFlipH:           di.FlipH,
+						ImageFlipV:           di.FlipV,
+						CropTopPct:           di.CropT,
+						CropBottomPct:        di.CropB,
+						CropLeftPct:          di.CropL,
+						CropRightPct:         di.CropR,
+						ImageEffects:         di.ImageEffects,
+						ImageAnchored:        di.IsAnchor,
+						AnchorAlignH:         di.PosH.Align,
+						AnchorAlignV:         di.PosV.Align,
+						AnchorOffsetXPt:      di.PosH.OffsetPt(),
+						AnchorOffsetYPt:      di.PosV.OffsetPt(),
+						AnchorWrap:           di.WrapType,
+						AnchorBehindDoc:      di.BehindDoc,
+						AnchorRelativeHeight: di.RelativeHeight,
+						AnchorWrapPolygon:    di.WrapPolygon,
+						AnchorSimplePosUsed:  di.SimplePosUsed,
+						AnchorSimplePosXPt:   di.SimplePosXPt,
+						AnchorSimplePosYPt:   di.SimplePosYPt,
+						ImagePctWidth:        di.PctWidth,
+						ImagePctHeight:       di.PctHeight,
+						ImagePctRelFromH:     di.RelFromH,
+						ImagePctRelFromV:     di.RelFromV,
+						AltText:              di.AltText,
+						LinkURL:              di.HyperlinkRID,
+						LinkAnchor:           di.HyperlinkAnchor,
+						LinkTooltip:          di.HyperlinkTooltip,
+						Props:                rp,
 					})
-				} else if di.IsGroup && di.GroupChildShapeCount > 1 && di.ShapePrst == "" && di.CustPath == "" {
+				} else if di.IsGroup && (di.GroupChildShapeCount > 1 || len(di.GroupChildren) == 0) && di.ShapePrst == "" && di.CustPath == "" {
 					// Group drawing whose children were heterogeneous enough
 					// that findDrawingInfo couldn't collapse them into a
 					// single shape. Surface a labeled placeholder so the
@@ -4777,15 +4788,17 @@ func decodeRun(dec *xml.Decoder, start xml.StartElement, paraRPr RunProps, doc *
 						sh.HeightPt = 96
 					}
 					atoms = append(atoms, Run{
-						VMLShape:        sh,
-						AltText:         di.AltText,
-						ImageAnchored:   di.IsAnchor,
-						AnchorAlignH:    di.PosH.Align,
-						AnchorAlignV:    di.PosV.Align,
-						AnchorOffsetXPt: di.PosH.OffsetPt(),
-						AnchorOffsetYPt: di.PosV.OffsetPt(),
-						AnchorWrap:      di.WrapType,
-						Props:           rp,
+						VMLShape:             sh,
+						AltText:              di.AltText,
+						ImageAnchored:        di.IsAnchor,
+						AnchorAlignH:         di.PosH.Align,
+						AnchorAlignV:         di.PosV.Align,
+						AnchorOffsetXPt:      di.PosH.OffsetPt(),
+						AnchorOffsetYPt:      di.PosV.OffsetPt(),
+						AnchorWrap:           di.WrapType,
+						AnchorBehindDoc:      di.BehindDoc,
+						AnchorRelativeHeight: di.RelativeHeight,
+						Props:                rp,
 					})
 					di.TxbxText = ""
 				} else if di.ShapePrst != "" || di.CustPath != "" {
@@ -4826,22 +4839,24 @@ func decodeRun(dec *xml.Decoder, start xml.StartElement, paraRPr RunProps, doc *
 						sh.HeightPt = 48
 					}
 					atoms = append(atoms, Run{
-						VMLShape:            sh,
-						AltText:             di.AltText,
-						ImageAnchored:       di.IsAnchor,
-						AnchorAlignH:        di.PosH.Align,
-						AnchorAlignV:        di.PosV.Align,
-						AnchorOffsetXPt:     di.PosH.OffsetPt(),
-						AnchorOffsetYPt:     di.PosV.OffsetPt(),
-						AnchorWrap:          di.WrapType,
-						AnchorWrapPolygon:   di.WrapPolygon,
-						AnchorSimplePosUsed: di.SimplePosUsed,
-						AnchorSimplePosXPt:  di.SimplePosXPt,
-						AnchorSimplePosYPt:  di.SimplePosYPt,
-						LinkURL:             di.HyperlinkRID,
-						LinkAnchor:          di.HyperlinkAnchor,
-						LinkTooltip:         di.HyperlinkTooltip,
-						Props:               rp,
+						VMLShape:             sh,
+						AltText:              di.AltText,
+						ImageAnchored:        di.IsAnchor,
+						AnchorAlignH:         di.PosH.Align,
+						AnchorAlignV:         di.PosV.Align,
+						AnchorOffsetXPt:      di.PosH.OffsetPt(),
+						AnchorOffsetYPt:      di.PosV.OffsetPt(),
+						AnchorWrap:           di.WrapType,
+						AnchorBehindDoc:      di.BehindDoc,
+						AnchorRelativeHeight: di.RelativeHeight,
+						AnchorWrapPolygon:    di.WrapPolygon,
+						AnchorSimplePosUsed:  di.SimplePosUsed,
+						AnchorSimplePosXPt:   di.SimplePosXPt,
+						AnchorSimplePosYPt:   di.SimplePosYPt,
+						LinkURL:              di.HyperlinkRID,
+						LinkAnchor:           di.HyperlinkAnchor,
+						LinkTooltip:          di.HyperlinkTooltip,
+						Props:                rp,
 					})
 					// Done — text-box content is carried by the shape
 					// itself, no separate inline italic dump needed.
@@ -5358,6 +5373,12 @@ type drawingInfo struct {
 	// children discovered inside a wgp/grpSp container. The renderer
 	// uses it to label the placeholder box ("[Group: N shapes]").
 	GroupChildShapeCount int
+	// GroupChildren holds the group's leaf shapes with their geometry
+	// already projected into the drawing's own box. When non-empty the
+	// renderer paints each child where the source put it instead of
+	// collapsing the group into one stretched image plus an inline dump
+	// of every text box.
+	GroupChildren []DrawingChild
 	// SimplePosUsed reflects the wp:anchor@simplePos attribute. When true,
 	// SimplePosXPt / SimplePosYPt are absolute page-relative coordinates
 	// pulled from <wp:simplePos> instead of positionH/positionV.
@@ -5573,12 +5594,21 @@ func findDrawingInfo(dec *xml.Decoder, start xml.StartElement, doc *Document) (i
 					info.PctHeight = uint32(n)
 				}
 			case "wgp", "grpSp", "wpc":
-				// wpg:wgp / a:grpSp / wpc:wpc — grouped shapes container.
-				// We still walk into it so any single nested geometry can
-				// surface, but flag the drawing so the renderer can label
-				// the placeholder rather than silently rendering only the
-				// last child whose prstGeom/blip we happened to capture.
+				// wpg:wgp / wpg:grpSp / wpc:wpc — grouped shapes
+				// container. Each child carries its own position inside
+				// the group, so parse the subtree into structured
+				// children instead of letting the flat walk below pick
+				// up whichever blip / prstGeom / txbxContent it happens
+				// to reach last.
 				info.IsGroup = true
+				children, err := parseDrawingGroup(dec, t, doc)
+				if err != nil {
+					return info, err
+				}
+				// parseDrawingGroup consumed the matching EndElement.
+				depth--
+				info.GroupChildren = append(info.GroupChildren, children...)
+				info.GroupChildShapeCount += len(children)
 			case "wsp", "sp", "cxnSp", "pic":
 				if info.IsGroup {
 					info.GroupChildShapeCount++

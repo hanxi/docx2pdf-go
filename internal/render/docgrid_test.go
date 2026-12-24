@@ -42,6 +42,18 @@ func TestApplyLineHeight_DocGridIgnoresWhenNoneOrExact(t *testing.T) {
 	}
 }
 
+func TestDocGridMultipleSpacingDoesNotRoundUpToDouble(t *testing.T) {
+	r := makeTestRenderer(t)
+	r.activeDocGrid = docx.DocGrid{Type: "lines", LinePitch: 312}
+	for _, multiple := range []float64{1, 1.25, 1.3, 2} {
+		r.lineHeight = docx.LineHeight{Rule: "auto", Mul: multiple}
+		want := 15.6 * multiple
+		if got := r.applyLineHeight(14.4); got < want-1e-6 || got > want+1e-6 {
+			t.Errorf("%g 倍行距 = %g，期望 %g", multiple, got, want)
+		}
+	}
+}
+
 func TestEmptyParagraphAppliesLineAndAfterSpacing(t *testing.T) {
 	r := makeTestRenderer(t)
 	r.pageH = 842
