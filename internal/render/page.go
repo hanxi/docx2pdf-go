@@ -480,7 +480,11 @@ func (r *renderer) lineHeightWithPicture(natural, picture float64) float64 {
 	multiple := r.lineHeight.Rule == "auto" && r.lineHeight.Mul > 0
 	grid := (r.activeDocGrid.Type == "lines" || r.activeDocGrid.Type == "linesAndChars") &&
 		r.activeDocGrid.LinePitch > 0 && r.lineHeight.Rule != "exact"
-	if grid && multiple {
+	// A line whose height comes from an inline picture keeps the picture's
+	// own height: snapping it up to whole grid steps would sink a header
+	// logo half a line lower (Word and WPS keep the picture's height).
+	pictureDriven := picture > 0 && picture >= natural
+	if grid && multiple && !pictureDriven {
 		pitch := float64(r.activeDocGrid.LinePitch) / 20
 		natural = math.Ceil(natural/pitch-1e-9) * pitch
 	}
@@ -512,7 +516,7 @@ func (r *renderer) lineHeightWithPicture(natural, picture float64) float64 {
 	}
 	// docGrid snap: only for the line-grid modes ("lines" or
 	// "linesAndChars"). The pitch is in 1/20 pt units.
-	if grid && !multiple {
+	if grid && !multiple && !pictureDriven {
 		pitch := float64(r.activeDocGrid.LinePitch) / 20.0
 		if pitch > 0 {
 			// Snap upward to the next whole pitch step.

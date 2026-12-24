@@ -75,3 +75,29 @@ func TestEmptyParagraphAppliesLineAndAfterSpacing(t *testing.T) {
 		t.Errorf("rendered height = %g, want %g", height, want)
 	}
 }
+
+// A line whose height comes from an inline picture keeps the picture's own
+// height on the line grid. Snapping it up to whole steps made a header logo
+// sink half a line lower than Word and WPS place it.
+func TestDocGridKeepsInlinePictureHeight(t *testing.T) {
+	r := makeTestRenderer(t)
+	r.activeDocGrid = docx.DocGrid{Type: "lines", LinePitch: 312}
+	const picture = 31.9
+	for _, tc := range []struct {
+		rule docx.LineHeight
+		name string
+	}{
+		{docx.LineHeight{Rule: "auto"}, "single"},
+		{docx.LineHeight{Rule: "auto", Mul: 1.25}, "1.25x"},
+	} {
+		r.lineHeight = tc.rule
+		if got := r.lineHeightWithPicture(picture, picture); got != picture {
+			t.Errorf("%s 行距下的图片行高 = %g，期望保持 %g", tc.name, got, picture)
+		}
+	}
+	// A text line taller than the picture still snaps to the grid.
+	r.lineHeight = docx.LineHeight{Rule: "auto"}
+	if got := r.lineHeightWithPicture(20, 10); got != 31.2 {
+		t.Errorf("文字主导的行高 = %g，期望吸附到 31.2", got)
+	}
+}
