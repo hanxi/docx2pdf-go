@@ -12,10 +12,11 @@ import (
 
 // Document is the top-level parsed result of a .docx file.
 type Document struct {
-	mediaPrefix string // scopes header and footer rIds to their own part
-	Body        []Block
-	Images      map[string]image.Image // keyed by rId (relationship id)
-	Hyperlink   map[string]string      // rId → external URL (from rels, TargetMode=External)
+	mediaPrefix    string // scopes header and footer rIds to their own part
+	anchorGroupSeq int    // assigns AnchorGroupID to grouped-drawing runs
+	Body           []Block
+	Images         map[string]image.Image // keyed by rId (relationship id)
+	Hyperlink      map[string]string      // rId → external URL (from rels, TargetMode=External)
 	// RelTargets is rId → internal package target (e.g.
 	// "subDocument/sub1.docx", "media/image1.png"). Populated for
 	// every non-external relationship so callers can resolve referents
@@ -986,6 +987,10 @@ type Run struct {
 	// AnchorRelativeHeight mirrors wp:anchor@relativeHeight — the z-order
 	// key among overlapping anchors; larger wins.
 	AnchorRelativeHeight int
+	// AnchorGroupID is non-zero for runs that came from the same grouped
+	// drawing (wpg:wgp / a:grpSp). The renderer moves every child of one
+	// group together so the group's internal layout stays intact.
+	AnchorGroupID int
 	// AnchorWrapPolygon carries the wp:wrapPolygon path on wp:wrapTight /
 	// wp:wrapThrough. Coordinates are unscaled integers in the polygon's
 	// own coordinate space; the renderer scales them by 21600 to obtain
@@ -1607,6 +1612,11 @@ type RunProps struct {
 	// within the same run. The two slots inherit independently.
 	EastAsiaFontFamily    string
 	EastAsiaThemeFontRole string
+	// EastAsiaHint mirrors w:rFonts w:hint="eastAsia": ambiguous
+	// characters (spaces, quotes, dashes) take the East Asian font. Word
+	// then measures a space with the CJK face — half-width in Chinese fonts —
+	// so the renderer must not fall back to the substitute's narrow space.
+	EastAsiaHint bool
 	// LetterSpacingPt widens every glyph's advance by this many points
 	// (w:spacing in rPr — Word stores 1/20 pt; we convert).
 	LetterSpacingPt float64

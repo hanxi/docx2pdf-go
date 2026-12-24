@@ -618,6 +618,8 @@ func groupChildRuns(di drawingInfo, rp RunProps, doc *Document) []Run {
 	if len(di.GroupChildren) == 0 {
 		return nil
 	}
+	doc.anchorGroupSeq++
+	groupID := doc.anchorGroupSeq
 	runs := make([]Run, 0, len(di.GroupChildren))
 	for _, child := range di.GroupChildren {
 		if !child.hasContent() {
@@ -646,6 +648,7 @@ func groupChildRuns(di drawingInfo, rp RunProps, doc *Document) []Run {
 				CropRightPct:         child.CropR,
 				ImageEffects:         child.ImageEffects,
 				ImageAnchored:        di.IsAnchor,
+				AnchorGroupID:        groupID,
 				AnchorOffsetXPt:      offX,
 				AnchorOffsetYPt:      offY,
 				AnchorWrap:           di.WrapType,
@@ -703,6 +706,7 @@ func groupChildRuns(di drawingInfo, rp RunProps, doc *Document) []Run {
 			VMLShape:             sh,
 			AltText:              di.AltText,
 			ImageAnchored:        di.IsAnchor,
+			AnchorGroupID:        groupID,
 			AnchorOffsetXPt:      offX,
 			AnchorOffsetYPt:      offY,
 			AnchorWrap:           di.WrapType,

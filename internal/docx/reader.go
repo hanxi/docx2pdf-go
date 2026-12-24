@@ -2199,6 +2199,9 @@ func MergeRunProps(parent, child RunProps) RunProps {
 	if child.FontSize != 0 {
 		out.FontSize = child.FontSize
 	}
+	if child.EastAsiaHint {
+		out.EastAsiaHint = true
+	}
 	if child.FontFamily != "" || child.ThemeFontRole != "" {
 		out.FontFamily, out.ThemeFontRole = child.FontFamily, child.ThemeFontRole
 	}
@@ -3030,6 +3033,7 @@ type xmlRPr struct {
 		AsciiTheme string `xml:"asciiTheme,attr"`
 		HAnsiTheme string `xml:"hAnsiTheme,attr"`
 		EATheme    string `xml:"eastAsiaTheme,attr"`
+		Hint       string `xml:"hint,attr"`
 	} `xml:"rFonts"`
 	EALayout *struct {
 		ID       string `xml:"id,attr"`
@@ -3421,6 +3425,7 @@ func rPrToProps(r xmlRPr, base RunProps) RunProps {
 			p.EastAsiaFontFamily = f.EA
 			p.EastAsiaThemeFontRole = themeFontRole("EastAsia", f.EATheme)
 		}
+		p.EastAsiaHint = f.Hint == "eastAsia"
 	}
 	if r.EALayout != nil {
 		ea := &EALayoutInfo{}

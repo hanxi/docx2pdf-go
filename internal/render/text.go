@@ -58,6 +58,10 @@ type atom struct {
 	// overlapping drawings inside one layer.
 	behind bool
 	zOrder int
+	// anchorGroupID is non-zero for children of one grouped drawing
+	// (wpg:wgp / a:grpSp). Sibling children keep the group's internal
+	// layout, so any placement repair must move them by the same delta.
+	anchorGroupID int
 	// drawn marks an atom the behind-the-text pre-pass already painted.
 	drawn bool
 	// imageRotationDeg / imageFlipH / imageFlipV mirror a:xfrm on the
@@ -381,6 +385,7 @@ func (r *renderer) runsToAtoms(runs []docx.Run) []atom {
 				anchorSimplePosYPt:  run.AnchorSimplePosYPt,
 				behind:              run.AnchorBehindDoc,
 				zOrder:              run.AnchorRelativeHeight,
+				anchorGroupID:       run.AnchorGroupID,
 				linkRID:             run.LinkURL,
 				linkAnchor:          run.LinkAnchor,
 			})
@@ -544,6 +549,7 @@ func (r *renderer) runsToAtoms(runs []docx.Run) []atom {
 				anchorSimplePosYPt:  run.AnchorSimplePosYPt,
 				behind:              run.AnchorBehindDoc,
 				zOrder:              run.AnchorRelativeHeight,
+				anchorGroupID:       run.AnchorGroupID,
 				imageRotationDeg:    run.ImageRotationDeg,
 				imageFlipH:          run.ImageFlipH,
 				imageFlipV:          run.ImageFlipV,
@@ -653,6 +659,22 @@ func (r *renderer) runsToAtoms(runs []docx.Run) []atom {
 				family := r.selectFont(run.Props)
 				_ = r.applyFontFamily(run.Props, family)
 				w, _ := r.pdf.MeasureTextWidth(" ")
+				// A space in a w:hint="eastAsia" run takes the East Asian face
+				// (Word's rule for script-ambiguous characters), and Chinese
+				// fonts give it a half-em advance. When that face is missing and a
+				// substitute answers instead, its narrow space collapses authored
+				// spacing — keep the Word metric unless a real named font resolved.
+				if run.Props.EastAsiaHint {
+					if _, named := r.namedCoverage[family]; !named {
+						size := run.Props.FontSize
+						if size <= 0 {
+							size = r.opts.DefaultFontSize
+						}
+						if half := size * 0.5; half > w {
+							w = half
+						}
+					}
+				}
 				out = append(out, atom{kind: atomSpace, text: " ", props: run.Props, fontFamily: family, width: w})
 			case isCJK(rn) || isSymbolGlyph(rn) || isPUA(rn):
 				// CJK, symbol-block runes, and Private-Use-Area glyphs
@@ -764,6 +786,11 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment, shading string
 	var line []atom
 	var lineW float64
 	var lineMaxH float64
+
+	// A grouped drawing whose opaque pictures land on top of backdrop
+	// pictures loses the artwork entirely — repair the overlap before
+	// anything is painted.
+	r.nudgeGroupsOverBackdrops(atoms)
 
 	// Drawings anchored behind the text layer are painted first so an
 	// in-front drawing that precedes them in document order still lands
@@ -1830,16 +1857,7 @@ func (r *renderer) drawFloatingShapeBehind(a *atom) {
 		imgX = a.anchorSimplePosXPt
 		imgY = a.anchorSimplePosYPt
 	} else {
-		imgX = r.marL + a.anchorOffsetXPt
-		switch a.anchorAlignH {
-		case "right", "outside":
-			imgX = r.marL + r.contentW - a.width
-		case "center":
-			imgX = r.marL + (r.contentW-a.width)/2
-		case "left", "inside":
-			imgX = r.marL
-		}
-		imgY = r.cursorY + a.anchorOffsetYPt
+		imgX, imgY = r.anchoredOrigin(a)
 		if a.shape != nil && a.shape.Absolute {
 			if a.shape.RelativeH == "page" {
 				imgX = a.anchorOffsetXPt
@@ -1859,6 +1877,133 @@ func (r *renderer) drawFloatingShapeBehind(a *atom) {
 	} else if a.shape != nil {
 		drawVMLShape(r, a.shape, imgX, imgY, a.width, a.height)
 	}
+}
+
+// anchoredOrigin returns the page position where a wrap-none anchored atom
+// is painted: marL plus the horizontal offset (or the alignment keyword),
+// and the current cursor plus the vertical offset. Shared by the painter and
+// the overlap repair so the two never disagree.
+func (r *renderer) anchoredOrigin(a *atom) (x, y float64) {
+	x = r.marL + a.anchorOffsetXPt
+	switch a.anchorAlignH {
+	case "right", "outside":
+		x = r.marL + r.contentW - a.width
+	case "center":
+		x = r.marL + (r.contentW-a.width)/2
+	case "left", "inside":
+		x = r.marL
+	}
+	return x, r.cursorY + a.anchorOffsetYPt
+}
+
+// nudgeGroupsOverBackdrops repairs a worksheet-conversion artifact: a
+// grouped drawing anchored with a wrap-none offset can land its opaque
+// pictures on top of behind-the-text pictures anchored in the same
+// paragraph, hiding the backdrop art entirely (a cartoon drawn under an
+// opaque practice grid). When an opaque group picture fully covers a
+// backdrop picture, the whole group slides right until that picture starts
+// at the backdrop's right edge. The group keeps its internal layout, and a
+// nudge that would push the group past the right margin is skipped — such
+// coverage is intentional, not a slip.
+func (r *renderer) nudgeGroupsOverBackdrops(atoms []atom) {
+	type span struct{ left, right, top, bottom float64 }
+	var backdrops []span
+	for i := range atoms {
+		a := &atoms[i]
+		if !a.anchored || !a.behind || a.kind != atomImage || a.anchorSimplePosUsed {
+			continue
+		}
+		// Same acceptance rule as drawBehindAnchors — every backdrop the
+		// pre-pass paints is a candidate for the repair.
+		switch a.anchorWrap {
+		case "", "none", "behind", "through":
+		case "square", "tight":
+			side := a.anchorAlignH == "left" || a.anchorAlignH == "right" ||
+				a.anchorAlignH == "inside" || a.anchorAlignH == "outside"
+			if !side && a.anchorOffsetXPt == 0 {
+				continue
+			}
+		default:
+			continue
+		}
+		x, y := r.anchoredOrigin(a)
+		backdrops = append(backdrops, span{x, x + a.width, y, y + a.height})
+	}
+	if len(backdrops) == 0 {
+		return
+	}
+	nudge := make(map[int]float64)
+	for i := range atoms {
+		a := &atoms[i]
+		if !a.anchored || a.behind || a.anchorGroupID == 0 || a.kind != atomImage || a.anchorSimplePosUsed {
+			continue
+		}
+		switch a.anchorWrap {
+		case "", "none":
+		default:
+			continue
+		}
+		if a.vectorTarget != "" || !r.pictureIsOpaque(a) {
+			continue
+		}
+		x, y := r.anchoredOrigin(a)
+		for _, b := range backdrops {
+			if y >= b.bottom-0.5 || y+a.height <= b.top+0.5 {
+				continue
+			}
+			// The picture must span the whole backdrop — a partial overlap
+			// may well be the intended composition.
+			if x > b.left+0.5 || x+a.width < b.right-0.5 {
+				continue
+			}
+			if d := b.right - x; d > nudge[a.anchorGroupID] {
+				nudge[a.anchorGroupID] = d
+			}
+		}
+	}
+	if len(nudge) == 0 {
+		return
+	}
+	// A nudge may not push the group's pictures past the right margin.
+	// Transparent text-box children may overhang — their letters are
+	// cell-aligned inside the pictures, so they stay within the column.
+	for i := range atoms {
+		a := &atoms[i]
+		if d, ok := nudge[a.anchorGroupID]; ok && a.kind == atomImage {
+			if x, _ := r.anchoredOrigin(a); x+d+a.width > r.marL+r.contentW+0.5 {
+				delete(nudge, a.anchorGroupID)
+			}
+		}
+	}
+	for i := range atoms {
+		a := &atoms[i]
+		if d, ok := nudge[a.anchorGroupID]; ok {
+			a.anchorOffsetXPt += d
+		}
+	}
+}
+
+// pictureIsOpaque reports whether the atom's picture hides what it covers.
+// Transparent overlays leave the backdrop visible, so they never need the
+// overlap repair.
+func (r *renderer) pictureIsOpaque(a *atom) bool {
+	img := a.processedImage
+	if img == nil {
+		img = r.doc.Images[a.imageID]
+	}
+	if img == nil {
+		return false
+	}
+	b := img.Bounds()
+	for _, fy := range []float64{0.1, 0.5, 0.9} {
+		for _, fx := range []float64{0.1, 0.5, 0.9} {
+			_, _, _, alpha := img.At(b.Min.X+int(float64(b.Dx())*fx), b.Min.Y+int(float64(b.Dy())*fy)).RGBA()
+			if alpha < 0xc000 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // lineBandAdjust returns the (x, width, true) constraints for a line
