@@ -24,6 +24,11 @@ type atom struct {
 	fontFamily     string
 	width          float64
 	height         float64
+	// compressPt is how much of this atom's advance may be squeezed away
+	// when the document asks for w:characterSpacingControl =
+	// "compressPunctuation". Only fullwidth punctuation whose ink sits on
+	// the left half carries it; everything else stays at zero.
+	compressPt float64
 	// anchored signals an image from wp:anchor (floating). When true the
 	// renderer respects anchorAlignH for horizontal placement instead of
 	// drawing at the inline cursor.
@@ -706,6 +711,10 @@ func (r *renderer) runsToAtoms(runs []docx.Run) []atom {
 				if isCJK(rn) {
 					w += r.activeCharSpacePt()
 				}
+				var compress float64
+				if r.compressPunctuationEnabled() && punctuationCompressible(rn) {
+					compress = w * 0.5
+				}
 				out = append(out, atom{
 					kind:       atomWord,
 					text:       s,
@@ -714,6 +723,7 @@ func (r *renderer) runsToAtoms(runs []docx.Run) []atom {
 					width:      w,
 					linkRID:    run.LinkURL,
 					linkAnchor: run.LinkAnchor,
+					compressPt: compress,
 				})
 			default:
 				fam := r.chooseFamily(rn, run.Props)
@@ -856,6 +866,12 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment, shading string
 			x, effW = x0, w0
 		}
 		r.shadeParagraphLine(shading, x, effW, lineMaxH)
+		// 标点压缩（w:characterSpacingControl="compressPunctuation"）：把行内
+		// 标点的空白挤掉，让名义宽度回到可用宽度内。绘制时后一个 atom 随
+		// 之前移，标点自身的字形不动 —— 挤掉的正是它右侧的空白。
+		if r.compressPunctuationEnabled() && lineW > effW {
+			lineW -= squeezeLinePunctuation(line, lineW-effW)
+		}
 		extraSpace := 0.0
 		switch align {
 		case docx.AlignCenter:
@@ -1496,7 +1512,13 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment, shading string
 				continue
 			}
 		}
-		if lineW+a.width > effW && len(line) > 0 {
+		// 标点压缩能救回一行时就不换行：文档要求 compressPunctuation 时，
+		// 行内已有标点与当前 atom 的空白都可以先让出来。
+		slack := 0.0
+		if r.compressPunctuationEnabled() {
+			slack = linePunctuationSlack(line) + a.compressPt
+		}
+		if lineW+a.width > effW && len(line) > 0 && lineW+a.width-slack > effW {
 			// Kinsoku (East Asian line-break): when the atom that
 			// would start the next line is a "no-start" punctuation
 			// character (close-bracket, full-stop, comma, etc.),
