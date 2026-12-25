@@ -203,9 +203,13 @@ func (r *renderer) resolveNamed(p docx.RunProps) string {
 	if name == "" {
 		name = r.doc.Theme.Fonts[p.ThemeFontRole]
 	}
-	if name = strings.ToLower(strings.TrimSpace(name)); name == "" {
+	// Keep the name as the document spelled it for the missing-font report;
+	// lookup itself is case-insensitive.
+	declared := strings.TrimSpace(name)
+	if declared == "" {
 		return ""
 	}
+	name = strings.ToLower(declared)
 	key := namedFontKey{name, p.Bold, p.Italic}
 	if r.namedFonts == nil {
 		r.namedFonts = make(map[namedFontKey]string)
@@ -227,8 +231,38 @@ func (r *renderer) resolveNamed(p docx.RunProps) string {
 			}
 		}
 	}
+	if family == "" {
+		r.noteMissingFont(declared)
+	}
 	r.namedFonts[key] = family
 	return family
+}
+
+// noteMissingFont records a document-declared family the caller could not
+// supply, in first-seen order and without duplicates. The renderer keeps
+// drawing with the fallback font; the report lets callers tell the user which
+// faces to install for a faithful layout.
+func (r *renderer) noteMissingFont(name string) {
+	if name == "" {
+		return
+	}
+	if r.missingFontSeen == nil {
+		r.missingFontSeen = make(map[string]bool)
+	}
+	if r.missingFontSeen[name] {
+		return
+	}
+	r.missingFontSeen[name] = true
+	r.missingFonts = append(r.missingFonts, name)
+}
+
+// reportMissingFonts hands the collected families to Options.MissingFonts
+// once per render.
+func (r *renderer) reportMissingFonts() {
+	if r.opts.MissingFonts == nil || len(r.missingFonts) == 0 {
+		return
+	}
+	r.opts.MissingFonts(append([]string(nil), r.missingFonts...))
 }
 
 // registerEmbeddedFonts iterates deobfuscated fonts from fontTable.xml
@@ -375,7 +409,7 @@ func (r *renderer) applyFontFamily(p docx.RunProps, family string) error {
 		size = r.opts.DefaultFontSize
 	}
 	if p.VertAlign == "superscript" || p.VertAlign == "subscript" {
-		size *= 0.6
+		size *= 0.65
 	}
 	// w:fitText horizontal squeeze — pre-computed at cell entry. We shrink
 	// the font size uniformly so the entire cell content stays within its

@@ -107,7 +107,7 @@ func reindexTones(tones []pinyinTone, start, end int) []pinyinTone {
 // pinyinToneGap 是声调与字母之间保留的最小间距，按字号取比例。
 const pinyinToneGap = 0.03
 
-// effectiveFontSize 与 applyFontFamily 的字号计算保持一致：上标/下标按 0.6
+// effectiveFontSize 与 applyFontFamily 的字号计算保持一致：上标/下标按 0.65
 // 缩放，w:fitText 再乘以 fitTextScale。声调偏移与字号成正比，必须用同一个值。
 func (r *renderer) effectiveFontSize(p docx.RunProps) float64 {
 	size := p.FontSize
@@ -115,7 +115,7 @@ func (r *renderer) effectiveFontSize(p docx.RunProps) float64 {
 		size = r.opts.DefaultFontSize
 	}
 	if p.VertAlign == "superscript" || p.VertAlign == "subscript" {
-		size *= 0.6
+		size *= 0.65
 	}
 	if r.fitTextScale > 0 && r.fitTextScale != 1.0 {
 		size *= r.fitTextScale

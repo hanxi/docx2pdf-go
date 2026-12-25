@@ -99,6 +99,12 @@ type Options struct {
 	// Embedded document faces take priority. A nil result uses the default
 	// renderer fonts. Returned bytes must stay immutable during rendering.
 	ResolveFont func(family string, bold, italic bool) []byte
+	// MissingFonts receives the document's declared font families that
+	// ResolveFont could not supply, deduplicated, in first-seen order. It is
+	// called once per render after layout finishes, and only when ResolveFont
+	// is set — without a resolver the renderer cannot tell which families the
+	// environment could have provided. A nil callback disables the report.
+	MissingFonts func(families []string)
 	// ResolveFallbackBold supplies the optional bold companion of FontFallback.
 	// It is called once per render, only for CJK text that needs that face.
 	ResolveFallbackBold func() []byte
@@ -200,6 +206,7 @@ func RenderWriter(doc *docx.Document, w io.Writer, opts Options) error {
 		seedOpts.skipWrite = true
 		seedOpts.OnProgress = nil
 		seedOpts.Logger = nil
+		seedOpts.MissingFonts = nil
 		var discard bytes.Buffer
 		if err := RenderWriter(doc, &discard, seedOpts); err != nil {
 			return err
@@ -431,6 +438,9 @@ func RenderWriter(doc *docx.Document, w io.Writer, opts Options) error {
 			autoNumCounter: new(int),
 		},
 	}
+	// Report unresolved document fonts even when the render fails part-way:
+	// the caller still learns which faces were missing.
+	defer r.reportMissingFonts()
 	if err := r.registerFonts(); err != nil {
 		return err
 	}
@@ -744,6 +754,11 @@ type renderer struct {
 	fonts         map[string]bool // registered font names
 	namedFonts    map[namedFontKey]string
 	namedCoverage map[string]*sfnt.Font
+	// missingFonts collects document-declared families Options.ResolveFont
+	// could not supply, in first-seen order; missingFontSeen dedupes them.
+	// reportMissingFonts hands the result to Options.MissingFonts.
+	missingFonts    []string
+	missingFontSeen map[string]bool
 	// fontSources keeps the raw bytes of every face registered from a path
 	// or from AddTTFFontData, so metric lookups (ascent / line height) work
 	// for the default, bold, italic, heading, fallback and symbol families
@@ -823,6 +838,11 @@ type renderer struct {
 	// paragraphWordWrap is true when long Latin words may be split at
 	// arbitrary code points to fit the line (w:wordWrap). Defaults true.
 	paragraphWordWrap bool
+	// paragraphAutoSpaceDE / paragraphAutoSpaceDN mirror w:autoSpaceDE and
+	// w:autoSpaceDN — Word's automatic spacing between East Asian text and
+	// Latin letters / digits. Both default to on; runsToAtoms consults them
+	// through applyAutoSpace.
+	paragraphAutoSpaceDE, paragraphAutoSpaceDN bool
 	// frameLastBottom captures the cursor Y at the end of a drawFrame
 	// call so wrap-around frames can register a float band sized to
 	// the rendered content.

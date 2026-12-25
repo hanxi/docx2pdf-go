@@ -184,8 +184,8 @@ func TestEffectiveFontSizeMatchesApplyFontFamily(t *testing.T) {
 	if got := r.effectiveFontSize(docx.RunProps{}); got != r.opts.DefaultFontSize {
 		t.Errorf("默认字号 = %g，应为 %g", got, r.opts.DefaultFontSize)
 	}
-	if got := r.effectiveFontSize(docx.RunProps{FontSize: 12, VertAlign: "superscript"}); math.Abs(got-7.2) > 1e-9 {
-		t.Errorf("上标字号 = %g，应为 7.2", got)
+	if got := r.effectiveFontSize(docx.RunProps{FontSize: 12, VertAlign: "superscript"}); math.Abs(got-7.8) > 1e-9 {
+		t.Errorf("上标字号 = %g，应为 7.8", got)
 	}
 	r.fitTextScale = 0.5
 	if got := r.effectiveFontSize(docx.RunProps{FontSize: 12}); math.Abs(got-6) > 1e-9 {
