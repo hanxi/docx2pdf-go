@@ -11,12 +11,12 @@ import (
 func TestLineBandAdjust(t *testing.T) {
 	r := &renderer{}
 	// No band → no adjustment.
-	if _, _, ok := r.lineBandAdjust(100, 50, 400); ok {
+	if _, _, ok := r.lineBandAdjust(100, 50, 400, 12); ok {
 		t.Errorf("no band: want ok=false")
 	}
 	// Active band on the left, line above the band's bottom.
 	r.floatBand = &floatWrapBand{leftX: 50, rightX: 150, bottomY: 200, side: "left", gapPt: 5}
-	x, w, ok := r.lineBandAdjust(120, 50, 400)
+	x, w, ok := r.lineBandAdjust(120, 50, 400, 12)
 	if !ok {
 		t.Fatal("left band: ok=false")
 	}
@@ -24,12 +24,22 @@ func TestLineBandAdjust(t *testing.T) {
 		t.Errorf("left band: x=%v w=%v, want 155, 295", x, w)
 	}
 	// Below the band — should clear (caller-side detects ok=false).
-	if _, _, ok := r.lineBandAdjust(250, 50, 400); ok {
+	if _, _, ok := r.lineBandAdjust(250, 50, 400, 12); ok {
 		t.Errorf("below band: want ok=false")
+	}
+	// A line that ends above a band starting below the paragraph top
+	// (wp:positionV relativeFrom="paragraph" offset) keeps the full width;
+	// a line reaching into the band wraps around it.
+	r.floatBand = &floatWrapBand{leftX: 50, rightX: 150, topY: 100, bottomY: 200, side: "left", gapPt: 5}
+	if _, _, ok := r.lineBandAdjust(80, 50, 400, 20); ok {
+		t.Errorf("line above band: want ok=false (no constraint), got ok=%v", ok)
+	}
+	if x, _, ok := r.lineBandAdjust(80, 50, 400, 21); !ok || x != 155 {
+		t.Errorf("line overlapping band top: x=%v ok=%v, want 155, true", x, ok)
 	}
 	// Right-side band.
 	r.floatBand = &floatWrapBand{leftX: 300, rightX: 400, bottomY: 200, side: "right", gapPt: 4}
-	x, w, ok = r.lineBandAdjust(120, 50, 400)
+	x, w, ok = r.lineBandAdjust(120, 50, 400, 12)
 	if !ok {
 		t.Fatal("right band: ok=false")
 	}

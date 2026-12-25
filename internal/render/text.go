@@ -852,7 +852,7 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment, shading string
 		// past the image (when image is on the left) or shrink the
 		// right edge (when image is on the right). Expired bands clear
 		// automatically the first time the cursor drops below them.
-		if x0, w0, ok := r.lineBandAdjust(r.cursorY, x, effW); ok {
+		if x0, w0, ok := r.lineBandAdjust(r.cursorY, x, effW, r.atomHeight(line[0])); ok {
 			x, effW = x0, w0
 		}
 		r.shadeParagraphLine(shading, x, effW, lineMaxH)
@@ -1421,8 +1421,13 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment, shading string
 		// When a floating image's wrap band is still active vertically,
 		// the actual available width is reduced — must agree with the
 		// adjustment flush() applies so wrap decisions and the painted
-		// line use the same metric.
-		if _, bw, ok := r.lineBandAdjust(r.cursorY, r.marL-hang, effW); ok {
+		// line use the same metric. The line's height is estimated from
+		// its first atom (the current one when the line is still empty).
+		first := a
+		if len(line) > 0 {
+			first = line[0]
+		}
+		if _, bw, ok := r.lineBandAdjust(r.cursorY, r.marL-hang, effW, r.atomHeight(first)); ok {
 			effW = bw
 		}
 		// Over-wide word: a single word atom wider than the line's
@@ -2022,19 +2027,27 @@ func (r *renderer) pictureIsOpaque(a *atom) bool {
 }
 
 // lineBandAdjust returns the (x, width, true) constraints for a line
-// whose top is at y. Returns (_, _, false) when no band is active or
-// the line falls below the band. A side-effect-free read; expiration
-// is detected and the field cleared on the next paragraph boundary
-// (see drawParagraph) so we don't mutate state during line layout.
+// whose top is at y and whose height is lineH. Returns (_, _, false)
+// when no band is active or the line falls below the band. A
+// side-effect-free read; expiration is detected and the field cleared on
+// the next paragraph boundary (see drawParagraph) so we don't mutate state
+// during line layout.
 //
 // When the band carries a wp:wrapPolygon contour, exclusion bounds are
 // computed by scan-line intersection with the polygon rather than the
 // bbox edges — text follows the silhouette rather than the rectangle.
-func (r *renderer) lineBandAdjust(y, baseX, baseW float64) (float64, float64, bool) {
+//
+// A floating object may start below the top of its paragraph
+// (wp:positionV relativeFrom="paragraph" with a positive offset). Lines
+// that end above the object keep the full width the way Word lays them
+// out; only lines whose box overlaps the object wrap around it. Layout
+// and flush must pass the same lineH for a line so the wrap decision and
+// the painted line agree.
+func (r *renderer) lineBandAdjust(y, baseX, baseW, lineH float64) (float64, float64, bool) {
 	if r.floatBand == nil {
 		return 0, 0, false
 	}
-	if y >= r.floatBand.bottomY {
+	if y >= r.floatBand.bottomY || y+lineH <= r.floatBand.topY {
 		return 0, 0, false
 	}
 	gap := r.floatBand.gapPt
