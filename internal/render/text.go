@@ -107,6 +107,10 @@ type atom struct {
 	// wider of the two halves so adjacent flow doesn't overlap.
 	eaTopText, eaBottomText       string
 	eaOpenBracket, eaCloseBracket string
+	// autoSpacePt 是 Word「自动调整中西文间距」（w:autoSpaceDE / w:autoSpaceDN）
+	// 插在这个 atom 之前的空白宽度，已经并进 width。断行把它推到行首时，
+	// layoutLine 会把这段空白丢掉。
+	autoSpacePt float64
 	// tones 记录改写成单层 ɑ 之后需要叠加绘制的声调符号（见 pinyin.go）。
 	tones []pinyinTone
 }
@@ -782,7 +786,96 @@ func (r *renderer) runsToAtoms(runs []docx.Run) []atom {
 			}
 		}
 	}
+	r.applyAutoSpace(out)
 	return out
+}
+
+// setAutoSpace 记录段落的中西文自动间距开关。w:autoSpaceDE / w:autoSpaceDN
+// 缺省即为开启，只有显式写 w:val="false"/"0" 才关闭。
+func (r *renderer) setAutoSpace(p docx.Paragraph) {
+	r.paragraphAutoSpaceDE = p.AutoSpaceDE == nil || *p.AutoSpaceDE
+	r.paragraphAutoSpaceDN = p.AutoSpaceDN == nil || *p.AutoSpaceDN
+}
+
+// autoSpaceEm 是 Word「自动调整中西文间距」插入的空白宽度，按后一个字符的
+// 字号取比例。WPS 导出的 PDF 在 10.5pt 正文里插入 1.67pt（约 0.159em），
+// 这里取 0.16em 与之对齐。
+const autoSpaceEm = 0.16
+
+// autoSpaceScript 把字符归到自动间距关心的三类：东亚文字、拉丁字母、阿拉伯
+// 数字。标点一律不参与 —— 全角标点自带空白，半角标点两侧 Word 也不加。
+func autoSpaceScript(r rune) (eastAsian, latin, digit bool) {
+	switch {
+	case unicode.Is(unicode.Han, r), unicode.Is(unicode.Hiragana, r),
+		unicode.Is(unicode.Katakana, r), unicode.Is(unicode.Hangul, r):
+		return true, false, false
+	case r >= 0x2E80:
+		// 全角字母、数字与标点：既不算西文也不参与间距。
+		return false, false, false
+	case unicode.IsDigit(r):
+		return false, false, true
+	case unicode.IsLetter(r) && unicode.Is(unicode.Latin, r):
+		return false, true, false
+	}
+	return false, false, false
+}
+
+// autoSpaceWanted 报告 Word 是否会在前后两个字符之间插入自动间距。
+// w:autoSpaceDE 管东亚文字与拉丁字母，w:autoSpaceDN 管东亚文字与数字。
+func autoSpaceWanted(prev, cur rune, de, dn bool) bool {
+	pe, pl, pd := autoSpaceScript(prev)
+	ce, cl, cd := autoSpaceScript(cur)
+	switch {
+	case pe && cl, pl && ce:
+		return de
+	case pe && cd, pd && ce:
+		return dn
+	}
+	return false
+}
+
+func firstRuneOf(s string) rune {
+	for _, rn := range s {
+		return rn
+	}
+	return 0
+}
+
+func lastRuneOf(s string) rune {
+	var last rune
+	for _, rn := range s {
+		last = rn
+	}
+	return last
+}
+
+// applyAutoSpace 给段落里跨越中西文边界的 atom 补上 Word 的自动间距
+// （w:autoSpaceDE / w:autoSpaceDN，Word 默认两者都开启）。间距并进后一个
+// atom 的 width 并记在 autoSpacePt 上：断行、测量与绘制都只看 width，
+// autoSpacePt 只用来在断行把这个 atom 推到行首时把空白扣回去。已有
+// autoSpacePt 的 atom 不再处理，所以 runsToAtoms 的递归调用不会重复插入。
+func (r *renderer) applyAutoSpace(atoms []atom) {
+	if !r.paragraphAutoSpaceDE && !r.paragraphAutoSpaceDN {
+		return
+	}
+	prev := -1
+	for i := range atoms {
+		a := &atoms[i]
+		if a.kind != atomWord || a.text == "" {
+			// 显式空白、制表符与换行已经把两个词隔开，Word 不会再加间距。
+			if a.kind == atomSpace || a.kind == atomTab || a.kind == atomBreak || a.kind == atomPageBreak {
+				prev = -1
+			}
+			continue
+		}
+		if prev >= 0 && a.autoSpacePt == 0 &&
+			autoSpaceWanted(lastRuneOf(atoms[prev].text), firstRuneOf(a.text), r.paragraphAutoSpaceDE, r.paragraphAutoSpaceDN) {
+			gap := r.effectiveFontSize(a.props) * autoSpaceEm
+			a.autoSpacePt = gap
+			a.width += gap
+		}
+		prev = i
+	}
 }
 
 func (r *renderer) resolveURL(rid string) string {
@@ -841,6 +934,13 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment, shading string
 				line[i], line[j] = line[j], line[i]
 			}
 		}
+		// 行首不该带中西文自动间距：断行把这个 atom 推到了行首，Word 会在
+		// 行首丢掉这段空白。width 与 lineW 一起扣回。
+		if len(line) > 0 && line[0].autoSpacePt > 0 {
+			line[0].width -= line[0].autoSpacePt
+			lineW -= line[0].autoSpacePt
+			line[0].autoSpacePt = 0
+		}
 		if lineMaxH == 0 {
 			lineMaxH = r.opts.DefaultFontSize * 1.2
 		}
@@ -862,7 +962,12 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment, shading string
 		// past the image (when image is on the left) or shrink the
 		// right edge (when image is on the right). Expired bands clear
 		// automatically the first time the cursor drops below them.
-		if x0, w0, ok := r.lineBandAdjust(r.cursorY, x, effW, r.atomHeight(line[0])); ok {
+		// The band test must use the line's effective height — the same one
+		// ensureRoom and the cursor advance use — so a line whose box reaches
+		// into the drawing wraps around it. Measuring with the natural font
+		// height instead let 1.5-spaced lines slip under the drawing's top
+		// edge and paint across it.
+		if x0, w0, ok := r.lineBandAdjust(r.cursorY, x, effW, lineMaxH); ok {
 			x, effW = x0, w0
 		}
 		r.shadeParagraphLine(shading, x, effW, lineMaxH)
@@ -942,6 +1047,13 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment, shading string
 		for i, a := range line {
 			switch a.kind {
 			case atomWord:
+				// 中西文自动间距（autoSpacePt）已经并进 a.width。绘制时先把
+				// 游标推进这段空白，让它落在文字之前，再按 textA 画文字本身
+				// —— 合计仍然是 a.width，与断行、测量保持一致。装饰（下划线、
+				// 背景、链接热区）不该把这段空白也算进去，所以统一用 textA。
+				cx += a.autoSpacePt
+				textA := a
+				textA.width -= a.autoSpacePt
 				// Run-level w:fitText: temporarily fold the per-atom
 				// fitScale into the renderer's existing fitTextScale
 				// path so applyFontFamily picks up the squeezed size.
@@ -971,7 +1083,7 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment, shading string
 				}
 				if br, bg, bb, ok := runBackgroundRGB(a.props); ok {
 					r.pdf.SetFillColor(br, bg, bb)
-					r.pdf.Rectangle(cx, topY, cx+a.width, baseline+1, "F", 0, 0)
+					r.pdf.Rectangle(cx, topY, cx+textA.width, baseline+1, "F", 0, 0)
 				}
 				r.pdf.SetX(cx)
 				r.pdf.SetY(topY)
@@ -1121,7 +1233,7 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment, shading string
 					props.FontSize = rubyFs
 					_ = r.applyFontFamily(props, a.fontFamily)
 					rw, _ := r.pdf.MeasureTextWidth(a.ruby)
-					rubyX := cx + (a.width-rw)/2
+					rubyX := cx + (textA.width-rw)/2
 					if rubyX < cx {
 						rubyX = cx
 					}
@@ -1144,7 +1256,7 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment, shading string
 				}
 				// 声调在主文本与 faux bold 之后统一叠加一次：特效通道
 				// （3D/glow/outline/reflection）只是同一文本的影子，不带声调。
-				r.drawPinyinTones(a, cx, topY)
+				r.drawPinyinTones(textA, cx, topY)
 				if a.props.Underline || a.props.Strike || a.props.DStrike {
 					r.pdf.SetStrokeColor(0, 0, 0)
 					if a.props.Color != "" {
@@ -1152,37 +1264,37 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment, shading string
 						r.pdf.SetStrokeColor(rr, gg, bb)
 					}
 					if a.props.Underline {
-						drawUnderline(r, a, cx, baseline)
+						drawUnderline(r, textA, cx, baseline)
 					}
 					if a.props.Strike {
 						r.pdf.SetLineWidth(0.5)
 						strikeY := baseline - fontAscent(a.props, r.opts.DefaultFontSize)*0.35
-						r.pdf.Line(cx, strikeY, cx+a.width, strikeY)
+						r.pdf.Line(cx, strikeY, cx+textA.width, strikeY)
 					}
 					if a.props.DStrike {
 						r.pdf.SetLineWidth(0.5)
 						mid := baseline - fontAscent(a.props, r.opts.DefaultFontSize)*0.35
-						r.pdf.Line(cx, mid-0.7, cx+a.width, mid-0.7)
-						r.pdf.Line(cx, mid+0.7, cx+a.width, mid+0.7)
+						r.pdf.Line(cx, mid-0.7, cx+textA.width, mid-0.7)
+						r.pdf.Line(cx, mid+0.7, cx+textA.width, mid+0.7)
 					}
 				}
 				if url := r.resolveURL(a.linkRID); url != "" {
 					h := fontAscent(a.props, r.opts.DefaultFontSize) * 1.1
-					r.pdf.AddExternalLink(url, cx, topY, a.width, h)
+					r.pdf.AddExternalLink(url, cx, topY, textA.width, h)
 				} else if a.linkAnchor != "" {
 					h := fontAscent(a.props, r.opts.DefaultFontSize) * 1.1
-					r.pdf.AddInternalLink(a.linkAnchor, cx, topY, a.width, h)
+					r.pdf.AddInternalLink(a.linkAnchor, cx, topY, textA.width, h)
 				}
 				if a.props.Em != "" && a.text != "" {
-					drawEmphasisMark(r, a, cx, baseline)
+					drawEmphasisMark(r, textA, cx, baseline)
 				}
 				// w:bdr (run-level box border around the atom) and form-
 				// field control affordances. Draw last so they sit over the
 				// fill/strike layers but under the next atom.
 				if a.props.TextBorder.Has() && a.text != "" {
-					drawRunTextBorder(r, a.props.TextBorder, cx, topY, a.width, ascent*1.15)
+					drawRunTextBorder(r, a.props.TextBorder, cx, topY, textA.width, ascent*1.15)
 				}
-				cx += a.width
+				cx += textA.width
 				// Restore the renderer-wide fitTextScale we possibly
 				// overrode at the top of this case for run-level
 				// w:fitText. No-op when prevFit was already current.
@@ -1406,10 +1518,7 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment, shading string
 			r.drawFloatingShapeBehind(&a)
 			continue
 		}
-		if (a.kind == atomImage || a.kind == atomVMLShape) && a.anchored &&
-			(a.anchorWrap == "square" || a.anchorWrap == "tight") &&
-			(a.anchorAlignH == "left" || a.anchorAlignH == "right" ||
-				a.anchorAlignH == "inside" || a.anchorAlignH == "outside" || a.anchorOffsetXPt != 0) {
+		if isWrappingFloat(&a) {
 			r.drawFloatingShapeWithWrap(&a)
 			continue
 		}
@@ -1437,13 +1546,9 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment, shading string
 		// When a floating image's wrap band is still active vertically,
 		// the actual available width is reduced — must agree with the
 		// adjustment flush() applies so wrap decisions and the painted
-		// line use the same metric. The line's height is estimated from
-		// its first atom (the current one when the line is still empty).
-		first := a
-		if len(line) > 0 {
-			first = line[0]
-		}
-		if _, bw, ok := r.lineBandAdjust(r.cursorY, r.marL-hang, effW, r.atomHeight(first)); ok {
+		// line use the same metric. The line's height is the effective
+		// height of the tallest atom so far, i.e. what flush() will use.
+		if _, bw, ok := r.lineBandAdjust(r.cursorY, r.marL-hang, effW, r.applyLineHeight(max(lineMaxH, h))); ok {
 			effW = bw
 		}
 		// Over-wide word: a single word atom wider than the line's
@@ -1695,7 +1800,7 @@ func (r *renderer) splitWordAtomByHyphenation(a atom, maxW float64) []atom {
 	// 声调按字符重新分配到 head / tail，索引平移到各自文本的起点。
 	headRunes := len([]rune(a.text[:bestK]))
 	return []atom{
-		{kind: atomWord, text: bestHead, props: a.props, fontFamily: a.fontFamily, width: bestHeadW, linkRID: a.linkRID, linkAnchor: a.linkAnchor, tones: reindexTones(a.tones, 0, headRunes)},
+		{kind: atomWord, text: bestHead, props: a.props, fontFamily: a.fontFamily, width: bestHeadW + a.autoSpacePt, autoSpacePt: a.autoSpacePt, linkRID: a.linkRID, linkAnchor: a.linkAnchor, tones: reindexTones(a.tones, 0, headRunes)},
 		{kind: atomWord, text: bestTail, props: a.props, fontFamily: a.fontFamily, width: tailW, linkRID: a.linkRID, linkAnchor: a.linkAnchor, tones: reindexTones(a.tones, headRunes, len([]rune(a.text)))},
 	}
 }
@@ -1722,25 +1827,35 @@ func (r *renderer) splitWordAtomByRune(a atom) []atom {
 			linkAnchor: a.linkAnchor,
 			tones:      reindexTones(a.tones, i, i+1),
 		})
+		if i == 0 && a.autoSpacePt > 0 {
+			// 间距只属于拆出来的第一片，其余片段不带。
+			out[len(out)-1].autoSpacePt = a.autoSpacePt
+			out[len(out)-1].width += a.autoSpacePt
+		}
 	}
 	return out
 }
 
-// drawFloatingShapeWithWrap paints a side-anchored image / shape and
-// sets the active wrap band so subsequent text lines flow beside it.
-// The shape is drawn at the current cursor y; the cursor is NOT
-// advanced. When the band already exists from a prior shape, the new
-// shape stacks below the previous one — preserves source document order.
-func (r *renderer) drawFloatingShapeWithWrap(a *atom) {
-	if a.width <= 0 || a.height <= 0 {
-		return
-	}
-	side := "left"
+// isWrappingFloat reports whether an anchored drawing flows text around it
+// from a side anchor — the shapes drawFloatingShapeWithWrap paints. Layout
+// and the paragraph-level page guard must agree on this predicate.
+func isWrappingFloat(a *atom) bool {
+	return (a.kind == atomImage || a.kind == atomVMLShape) && a.anchored &&
+		(a.anchorWrap == "square" || a.anchorWrap == "tight") &&
+		(a.anchorAlignH == "left" || a.anchorAlignH == "right" ||
+			a.anchorAlignH == "inside" || a.anchorAlignH == "outside" || a.anchorOffsetXPt != 0)
+}
+
+// floatShapeGeometry resolves where a side-anchored floating shape lands
+// without touching renderer state. Both the paragraph-level page guard and
+// drawFloatingShapeWithWrap go through it, so the page-fit decision and the
+// painted position can never disagree.
+func (r *renderer) floatShapeGeometry(a *atom) (imgX, shapeTop float64, side string) {
+	side = "left"
 	switch a.anchorAlignH {
 	case "right", "outside":
 		side = "right"
 	}
-	var imgX, shapeTop float64
 	if a.anchorSimplePosUsed {
 		// Legacy absolute placement. Override side selection too — the
 		// band's side is decided by which half of the page the simplePos
@@ -1752,30 +1867,78 @@ func (r *renderer) drawFloatingShapeWithWrap(a *atom) {
 		} else {
 			side = "left"
 		}
-	} else {
-		if side == "right" {
-			imgX = r.marL + r.contentW - a.width
-		} else {
-			imgX = r.marL
-		}
-		// AnchorOffsetXPt is applied as a small lateral nudge from the
-		// snapped left/right edge. Word writes this even when an alignment
-		// is specified (especially in templates exported from web editors)
-		// so honoring it keeps captions/portraits aligned with the source.
-		imgX += a.anchorOffsetXPt
-		shapeTop = r.cursorY + a.anchorOffsetYPt
-		if a.anchorAlignH == "" && imgX+a.width/2 > r.marL+r.contentW/2 {
-			side = "right"
-		}
-		// A previous floating shape only pushes this one down when the two
-		// actually collide — anchors that sit side by side keep the vertical
-		// position the source asked for.
-		if band := r.floatBand; band != nil &&
-			shapeTop < band.bottomY && shapeTop+a.height > band.topY &&
-			imgX < band.rightX && imgX+a.width > band.leftX {
-			shapeTop = band.bottomY
-		}
+		return imgX, shapeTop, side
 	}
+	if side == "right" {
+		imgX = r.marL + r.contentW - a.width
+	} else {
+		imgX = r.marL
+	}
+	// AnchorOffsetXPt is applied as a small lateral nudge from the
+	// snapped left/right edge. Word writes this even when an alignment
+	// is specified (especially in templates exported from web editors)
+	// so honoring it keeps captions/portraits aligned with the source.
+	imgX += a.anchorOffsetXPt
+	shapeTop = r.cursorY + a.anchorOffsetYPt
+	if a.anchorAlignH == "" && imgX+a.width/2 > r.marL+r.contentW/2 {
+		side = "right"
+	}
+	// A previous floating shape only pushes this one down when the two
+	// actually collide — anchors that sit side by side keep the vertical
+	// position the source asked for.
+	if band := r.floatBand; band != nil &&
+		shapeTop < band.bottomY && shapeTop+a.height > band.topY &&
+		imgX < band.rightX && imgX+a.width > band.leftX {
+		shapeTop = band.bottomY
+	}
+	return imgX, shapeTop, side
+}
+
+// reserveFloatingShapes keeps a paragraph's floating drawings on the page.
+// Word moves the whole anchoring paragraph to the next page when the drawing
+// would not fit below the cursor; painting it anyway pushes artwork past the
+// page edge, where the reader clips it. Called before the paragraph is laid
+// out, so a page break here costs nothing already drawn.
+func (r *renderer) reserveFloatingShapes(atoms []atom) {
+	if r.noPageBreak {
+		return
+	}
+	bottom := r.pageH - r.marB
+	pageInner := r.pageH - r.marT - r.marB
+	for i := range atoms {
+		a := &atoms[i]
+		if !isWrappingFloat(a) || a.width <= 0 || a.height <= 0 || a.anchorSimplePosUsed {
+			continue
+		}
+		// A negative vertical offset can legitimately point above the
+		// paragraph; only downward offsets can overflow the page.
+		if a.anchorOffsetYPt < 0 {
+			continue
+		}
+		_, top, _ := r.floatShapeGeometry(a)
+		if top+a.height <= bottom {
+			continue
+		}
+		// Already at the top of a page, or taller than the text area:
+		// moving the paragraph cannot make the drawing fit.
+		if r.cursorY <= r.marT+0.5 || a.anchorOffsetYPt+a.height > pageInner {
+			continue
+		}
+		r.ensureRoom(pageInner + 1) // force a page break
+		return
+	}
+}
+
+// drawFloatingShapeWithWrap paints a side-anchored image / shape and
+// sets the active wrap band so subsequent text lines flow beside it.
+// The shape is drawn at the current cursor y; the cursor is NOT
+// advanced. When the band already exists from a prior shape, the new
+// shape stacks below the previous one — preserves source document order.
+func (r *renderer) drawFloatingShapeWithWrap(a *atom) {
+	if a.width <= 0 || a.height <= 0 {
+		return
+	}
+	imgX, shapeTop, side := r.floatShapeGeometry(a)
 	if a.kind == atomImage {
 		_ = r.drawPicture(a, imgX, shapeTop)
 	} else if a.shape != nil {

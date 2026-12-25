@@ -57,11 +57,13 @@ func (r *renderer) drawParagraph(p docx.Paragraph) error {
 	// word doesn't fit. When false, the long word overflows the margin
 	// rather than being split — typical for headings.
 	r.paragraphWordWrap = p.WordWrap == nil || *p.WordWrap
+	r.setAutoSpace(p)
 	defer func() {
 		r.paragraphRTL = false
 		r.paragraphKinsoku = false
 		r.paragraphOverflowPunct = true
 		r.paragraphWordWrap = true
+		r.paragraphAutoSpaceDE, r.paragraphAutoSpaceDN = true, true
 	}()
 	// RTL paragraphs whose alignment was not explicit default to right.
 	// The parser's AlignLeft is the zero value and indistinguishable from
@@ -220,6 +222,11 @@ func (r *renderer) drawParagraph(p docx.Paragraph) error {
 	// so the page split never leaves a single orphan/widow line behind
 	// (WidowControl, default on).
 	if !r.noPageBreak {
+		// Floating drawings anchored in this paragraph must fit below the
+		// cursor; Word pushes the whole paragraph to the next page when they
+		// don't. Runs before the height measurement so the widow/orphan math
+		// below sees the post-break cursor.
+		r.reserveFloatingShapes(atoms)
 		paraH := r.measureAtomsHeight(atoms, r.contentW)
 		lineH := r.applyLineHeight(r.opts.DefaultFontSize * 1.2)
 		remaining := r.pageH - r.marB - r.cursorY

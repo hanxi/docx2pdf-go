@@ -830,6 +830,7 @@ func (r *renderer) cellMinMaxWidth(cell docx.TableCell) (float64, float64) {
 	cmin := 0.0
 	cmax := 0.0
 	for _, p := range cell.Paragraphs() {
+		r.setAutoSpace(p)
 		atoms := r.runsToAtoms(p.Runs)
 		lineW := 0.0
 		for _, a := range atoms {
@@ -932,6 +933,7 @@ func (r *renderer) cellMinWidth(cell docx.TableCell) float64 {
 	defer func() { r.pendingFootnotes = savedFootnotes }()
 	maxW := 0.0
 	for _, p := range cell.Paragraphs() {
+		r.setAutoSpace(p)
 		atoms := r.runsToAtoms(p.Runs)
 		if cell.NoWrap {
 			// Sum every visible atom — that's the single-line length.
@@ -1778,6 +1780,7 @@ func (r *renderer) measureCell(cell docx.TableCell, width float64) float64 {
 		case docx.Paragraph:
 			p := v
 			r.lineHeight = p.LineHeight
+			r.setAutoSpace(p)
 			atoms := r.runsToAtoms(p.Runs)
 			h += r.measureAtomsHeight(atoms, innerW)
 			h += p.SpacingBefore + p.SpacingAfter
@@ -1824,15 +1827,21 @@ func (r *renderer) measureAtomsHeight(atoms []atom, innerW float64) float64 {
 	hadAny := false
 	accumulate := func(a atom) {
 		ah := r.atomHeight(a)
-		if lineW+a.width > innerW && lineW > 0 {
+		// 行首的 atom 不带中西文自动间距（layoutLine 也会丢掉），测量必须一致。
+		w := a.width
+		if lineW == 0 {
+			w -= a.autoSpacePt
+		}
+		if lineW+w > innerW && lineW > 0 {
 			h += lineH
 			lineW = 0
 			lineH = r.applyLineHeight(r.opts.DefaultFontSize * 1.2)
 			if a.kind == atomSpace {
 				return
 			}
+			w = a.width - a.autoSpacePt
 		}
-		lineW += a.width
+		lineW += w
 		scaled := r.applyLineHeight(ah)
 		if scaled > lineH {
 			lineH = scaled

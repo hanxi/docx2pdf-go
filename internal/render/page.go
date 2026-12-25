@@ -228,7 +228,12 @@ func (r *renderer) measureParagraph(p docx.Paragraph) float64 {
 	}
 	savedLine := r.lineHeight
 	r.lineHeight = p.LineHeight
-	defer func() { r.lineHeight = savedLine }()
+	savedDE, savedDN := r.paragraphAutoSpaceDE, r.paragraphAutoSpaceDN
+	r.setAutoSpace(p)
+	defer func() {
+		r.lineHeight = savedLine
+		r.paragraphAutoSpaceDE, r.paragraphAutoSpaceDN = savedDE, savedDN
+	}()
 	atoms := r.runsToAtoms(p.Runs)
 	innerW := r.contentW
 	if p.IndentLeftPt > 0 {
@@ -260,13 +265,19 @@ func (r *renderer) measureParagraph(p docx.Paragraph) float64 {
 			continue
 		}
 		ah := r.atomHeight(a)
-		if lineW+a.width > innerW && lineW > 0 {
+		// 行首的 atom 不带中西文自动间距（layoutLine 也会丢掉），测量必须一致。
+		w := a.width
+		if lineW == 0 {
+			w -= a.autoSpacePt
+		}
+		if lineW+w > innerW && lineW > 0 {
 			flush()
 			if a.kind == atomSpace {
 				continue
 			}
+			w = a.width - a.autoSpacePt
 		}
-		lineW += a.width
+		lineW += w
 		scaled := r.applyLineHeight(ah)
 		if a.kind == atomImage {
 			scaled = r.lineHeightWithPicture(ah, ah)
