@@ -1740,7 +1740,7 @@ func drawShapeParagraph(r *renderer, p docx.Paragraph, left, y, right, bottom fl
 		// Split on whitespace but keep spaces as part of the previous
 		// atom so wrap math stays simple. Empty pieces (consecutive
 		// spaces) are skipped.
-		raw := run.Text
+		raw := r.rewriteMissingGlyphs(run.Text, run.Props)
 		for len(raw) > 0 {
 			// Pull the next "word + trailing space" chunk.
 			next := raw

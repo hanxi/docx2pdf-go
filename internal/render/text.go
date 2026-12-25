@@ -643,6 +643,7 @@ func (r *renderer) runsToAtoms(runs []docx.Run) []atom {
 			bufFamily = ""
 		}
 		text := transformText(run.Text, run.Props)
+		text = r.rewriteMissingGlyphs(text, run.Props)
 		for index, rn := range text {
 			switch {
 			case rn == '\n':

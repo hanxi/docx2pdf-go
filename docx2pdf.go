@@ -95,6 +95,17 @@ var A4Twips = docx.A4Twips
 // DefaultMarginsTwips is the typical 1-inch margin (1440 twips) on each side.
 var DefaultMarginsTwips = docx.DefaultMarginsTwips
 
+// CompatGlyph returns a visually equivalent spelling of a rune that none
+// of the available fonts can draw, such as "∼" (U+223C) → "〜" (U+301C)
+// or "~". The replacement is only offered when covered(r) is false and
+// every rune of the candidate is printable and covered; text the fonts
+// can already render is never rewritten. Callers that pre-flight glyph
+// coverage should use the same rule so their verdict matches the
+// rendered output.
+func CompatGlyph(r rune, covered func(rune) bool) (string, bool) {
+	return render.CompatGlyph(r, covered)
+}
+
 // Convert reads a docx at inPath and writes the rendered PDF to outPath.
 // Most callers want this.
 func Convert(inPath, outPath string, opts Options) error {

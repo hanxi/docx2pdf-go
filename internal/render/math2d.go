@@ -171,6 +171,7 @@ func (r *renderer) mathStyledTextBox(s string, fontSize float64, props docx.RunP
 	if s == "" {
 		return mathBox{}
 	}
+	s = r.rewriteMissingGlyphs(s, props)
 	w := mustMeasureMath(r, s, fontSize)
 	return mathBox{
 		w:       w,
