@@ -1813,8 +1813,12 @@ type PermissionRange struct {
 	Editor      string // w:ed
 }
 
+// MarginPresence distinguishes explicit zero padding from an omitted edge.
+type MarginPresence struct{ Top, Bottom, Left, Right bool }
+
 // CellMargins in points.
 type CellMargins struct {
+	Set                      MarginPresence
 	Top, Bottom, Left, Right float64
 }
 
@@ -1976,6 +1980,7 @@ type TableCell struct {
 	// when zero. We only honor symmetric defaults; per-cell overrides take
 	// precedence.
 	MarginTopPt, MarginBottomPt, MarginLeftPt, MarginRightPt float64
+	MarginSet                                                MarginPresence
 
 	// SuppressBottomBorder is set by the renderer's vMerge resolver when
 	// this cell's bottom edge falls inside a vertical-merge group (i.e.
@@ -1983,12 +1988,8 @@ type TableCell struct {
 	// column). Drawing the bottom edge would print a horizontal divider
 	// through the merged region.
 	SuppressBottomBorder bool
-	// MergedHeightPt is set on a VMerge="restart" cell to the cumulative
-	// pixel height of every row in the merge group (itself plus every
-	// VMerge="continue" cell that follows in the same column). The
-	// renderer uses this for vAlign math so the content centers within
-	// the visual merged region instead of just the first row.
-	MergedHeightPt float64
+	// ContinuationHeightPt sums the rows below a vertical merge restart.
+	ContinuationHeightPt float64
 	// CnfStyle is w:tcPr/w:cnfStyle — explicit conditional-formatting
 	// flags for this cell, additive with the tblLook computation.
 	CnfStyle CnfStyle

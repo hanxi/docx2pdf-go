@@ -368,10 +368,10 @@ func (r *renderer) runsToAtoms(runs []docx.Run) []atom {
 		if run.VMLShape != nil {
 			s := run.VMLShape
 			w, h := s.WidthPt, s.HeightPt
-			if w <= 0 {
+			if w <= 0 && s.Kind != "line" {
 				w = 48
 			}
-			if h <= 0 {
+			if h <= 0 && s.Kind != "line" {
 				h = 24
 			}
 			if w > r.contentW && !s.Absolute {
@@ -907,6 +907,19 @@ func (r *renderer) layoutLine(atoms []atom, align docx.Alignment, shading string
 	// in-front drawing that precedes them in document order still lands
 	// on top of them.
 	r.drawBehindAnchors(atoms)
+
+	// All top-and-bottom pictures in a paragraph share one anchor origin.
+	// Reserve their union, even when exact line spacing is smaller.
+	bottom := r.cursorY
+	for i := range atoms {
+		a := &atoms[i]
+		if isOffsetPicture(a) {
+			r.drawFloatingShapeBehind(a)
+			a.drawn = true
+			bottom = max(bottom, r.cursorY+a.anchorOffsetYPt+a.height)
+		}
+	}
+	r.cursorY = bottom
 
 	// Hanging indent: the first physical line gets `hang` extra width and
 	// starts `hang` to the left. Captured once here so it can't change
@@ -1836,6 +1849,10 @@ func (r *renderer) splitWordAtomByRune(a atom) []atom {
 	return out
 }
 
+func isOffsetPicture(a *atom) bool {
+	return a.kind == atomImage && a.anchored && !a.anchorSimplePosUsed && a.anchorWrap == "topAndBottom" && (a.anchorOffsetXPt != 0 || a.anchorOffsetYPt != 0)
+}
+
 // isWrappingFloat reports whether an anchored drawing flows text around it
 // from a side anchor — the shapes drawFloatingShapeWithWrap paints. Layout
 // and the paragraph-level page guard must agree on this predicate.
@@ -1907,7 +1924,7 @@ func (r *renderer) reserveFloatingShapes(atoms []atom) {
 	pageInner := r.pageH - r.marT - r.marB
 	for i := range atoms {
 		a := &atoms[i]
-		if !isWrappingFloat(a) || a.width <= 0 || a.height <= 0 || a.anchorSimplePosUsed {
+		if (!isWrappingFloat(a) && !isOffsetPicture(a)) || a.width <= 0 || a.height <= 0 || a.anchorSimplePosUsed {
 			continue
 		}
 		// A negative vertical offset can legitimately point above the
@@ -1955,6 +1972,23 @@ func (r *renderer) drawFloatingShapeWithWrap(a *atom) {
 	if len(a.anchorWrapPolygon) >= 3 &&
 		(a.anchorWrap == "tight" || a.anchorWrap == "through") {
 		band.polygon, band.polyMinY, band.polyMaxY = buildWrapPolygon(a.anchorWrapPolygon, imgX, shapeTop, a.width, a.height)
+	}
+	// Two opposing floats may leave no usable text between them.
+	if prev := r.floatBand; prev != nil && prev.side != side && shapeTop < prev.bottomY && band.bottomY > prev.topY {
+		left, right := prev, band
+		if side == "left" {
+			left, right = band, prev
+		}
+		if left.rightX+left.gapPt >= right.leftX-right.gapPt {
+			bottom := max(prev.bottomY, band.bottomY)
+			// Skip whole line boxes when neither side has room for text.
+			if h := r.applyLineHeight(r.opts.DefaultFontSize * 1.2); h > 0 && bottom > r.cursorY {
+				bottom = r.cursorY + math.Ceil((bottom-r.cursorY)/h)*h
+			}
+			r.cursorY = bottom
+			r.floatBand = nil
+			return
+		}
 	}
 	r.floatBand = band
 }
@@ -2052,7 +2086,7 @@ func (r *renderer) drawBehindAnchors(atoms []atom) {
 // at marL+anchorOffsetX (or aligned per anchorAlignH) and cursorY+
 // anchorOffsetY. The inline cursor and lineMaxH are NOT advanced.
 func (r *renderer) drawFloatingShapeBehind(a *atom) {
-	if a.width <= 0 || a.height <= 0 {
+	if (a.width <= 0 || a.height <= 0) && (a.shape == nil || a.shape.Kind != "line") {
 		return
 	}
 	var imgX, imgY float64

@@ -835,3 +835,45 @@ func TestTcBordersOverrideTblBorders(t *testing.T) {
 		t.Errorf("tblBorders.bottom did not propagate: %+v", c.Bottom)
 	}
 }
+
+func TestHangingIndentAndExplicitZeroMargins(t *testing.T) {
+	path := buildDocx(t, `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+ <w:p><w:pPr><w:ind w:left="1260" w:leftChars="200" w:hanging="840" w:hangingChars="400"/></w:pPr><w:r><w:t>text</w:t></w:r></w:p>
+ <w:tbl><w:tblPr><w:tblCellMar><w:top w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr>
+ <w:tr><w:tc><w:tcPr><w:tcMar><w:bottom w:w="0" w:type="dxa"/></w:tcMar></w:tcPr><w:p/></w:tc></w:tr></w:tbl>
+ </w:body></w:document>`, "", "")
+	d, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := d.Body[0].(Paragraph)
+	if p.IndentLeftPt != 63 || p.IndentFirstLinePt != -42 {
+		t.Fatalf("body indent %g, first line delta %g", p.IndentLeftPt, p.IndentFirstLinePt)
+	}
+	table := d.Body[1].(Table)
+	if !table.DefaultCellMargins.Set.Top || !table.Rows[0].Cells[0].MarginSet.Bottom || table.DefaultCellMargins.Set.Left {
+		t.Fatal("explicit zero and omitted margins must remain distinct")
+	}
+}
+
+func TestAlternateContentVerticalConnector(t *testing.T) {
+	path := buildDocx(t, `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r>
+ <mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor>
+ <wp:extent cx="0" cy="635000"/><wp:wrapNone/>
+ <a:graphic><a:graphicData><wps:wsp><wps:spPr>
+ <a:prstGeom prst="straightConnector1"/><a:ln><a:solidFill><a:srgbClr val="000000"/></a:solidFill><a:tailEnd type="triangle"/></a:ln>
+ </wps:spPr></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice></mc:AlternateContent>
+ </w:r></w:p></w:body></w:document>`, "", "")
+	d, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := d.Body[0].(Paragraph).Runs
+	if len(runs) != 1 || runs[0].VMLShape == nil {
+		t.Fatal("missing connector")
+	}
+	s := runs[0].VMLShape
+	if s.WidthPt != 0 || s.HeightPt != 50 || s.TailEnd != "triangle" {
+		t.Fatalf("connector %gx%g with end %q", s.WidthPt, s.HeightPt, s.TailEnd)
+	}
+}

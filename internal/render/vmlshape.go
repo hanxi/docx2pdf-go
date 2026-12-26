@@ -10,7 +10,8 @@ import (
 )
 
 func drawVMLShape(r *renderer, s *docx.VMLShape, x, y, w, h float64) {
-	if w <= 0 || h <= 0 {
+	// A horizontal or vertical connector has one zero extent.
+	if (w <= 0 || h <= 0) && s.Kind != "line" {
 		return
 	}
 	// Apply rotation around the shape's center. gopdf.Rotate / RotateReset

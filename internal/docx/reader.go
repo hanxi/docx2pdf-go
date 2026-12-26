@@ -4441,14 +4441,19 @@ func decodePPr(dec *xml.Decoder, start xml.StartElement, p *Paragraph, paraRPr *
 					}
 					return float64(x) * defFontPt / 100.0, true
 				}
+				// Some WPS documents store the first line's offset in leftChars
+				// alongside a hanging indent. The twip pair gives the body indent.
+				leftTwips := 0.0
 				if v := attr(t, "left"); v != "" {
 					if x, err := strconv.Atoi(v); err == nil {
-						p.IndentLeftPt = float64(x) / 20.0
+						leftTwips = float64(x) / 20.0
+						p.IndentLeftPt = leftTwips
 					}
 				} else if v := attr(t, "start"); v != "" {
 					// w:start is the bidi-neutral alias for w:left.
 					if x, err := strconv.Atoi(v); err == nil {
-						p.IndentLeftPt = float64(x) / 20.0
+						leftTwips = float64(x) / 20.0
+						p.IndentLeftPt = leftTwips
 					}
 				}
 				if v := attr(t, "leftChars"); v != "" {
@@ -4479,6 +4484,9 @@ func decodePPr(dec *xml.Decoder, start xml.StartElement, p *Paragraph, paraRPr *
 					if pt, ok := charsToPt(v); ok {
 						p.IndentFirstLinePt = -pt
 					}
+				}
+				if p.IndentFirstLinePt < 0 && p.IndentLeftPt < -p.IndentFirstLinePt && leftTwips >= -p.IndentFirstLinePt && attr(t, "hanging") != "" {
+					p.IndentLeftPt = leftTwips
 				}
 				// w:right / w:rightChars / w:end / w:endChars are parsed
 				// only to be silently consumed — the layout currently uses
@@ -4807,62 +4815,7 @@ func decodeRun(dec *xml.Decoder, start xml.StartElement, paraRPr RunProps, doc *
 					})
 					di.TxbxText = ""
 				} else if di.ShapePrst != "" || di.CustPath != "" {
-					// DrawingML vector shape (no image). Synthesize a
-					// VMLShape so the renderer's shape path draws it.
-					sh := &VMLShape{
-						Kind:              shapeKindForPrst(di.ShapePrst),
-						WidthPt:           di.WPt,
-						HeightPt:          di.HPt,
-						FillColor:         di.ShapeFill,
-						StrokeColor:       di.ShapeStroke,
-						StrokeWeightPt:    di.ShapeStrokeWeightPt,
-						CustomPath:        di.CustPath,
-						GradientKind:      di.ShapeGradientKind,
-						GradientAngle:     di.ShapeGradientAngle,
-						GradientStops:     di.ShapeGradientStops,
-						Shadow:            di.ShapeShadow,
-						Pattern:           di.ShapePattern,
-						TextBox:           di.TxbxText,
-						TextBoxBlocks:     di.TxbxBlocks,
-						HeadEnd:           di.ShapeHeadEnd,
-						TailEnd:           di.ShapeTailEnd,
-						DashStyle:         di.ShapeDashStyle,
-						CapStyle:          di.ShapeCapStyle,
-						CompoundLn:        di.ShapeCompoundLn,
-						TextAnchor:        di.TextAnchor,
-						TextLeftInsetPt:   di.TextLeftInsetPt,
-						TextTopInsetPt:    di.TextTopInsetPt,
-						TextRightInsetPt:  di.TextRightInsetPt,
-						TextBottomInsetPt: di.TextBottomInsetPt,
-						TextVertical:      di.TextVertical,
-						TextAutoFit:       di.TextAutoFit,
-					}
-					if sh.WidthPt <= 0 {
-						sh.WidthPt = 96
-					}
-					if sh.HeightPt <= 0 {
-						sh.HeightPt = 48
-					}
-					atoms = append(atoms, Run{
-						VMLShape:             sh,
-						AltText:              di.AltText,
-						ImageAnchored:        di.IsAnchor,
-						AnchorAlignH:         di.PosH.Align,
-						AnchorAlignV:         di.PosV.Align,
-						AnchorOffsetXPt:      di.PosH.OffsetPt(),
-						AnchorOffsetYPt:      di.PosV.OffsetPt(),
-						AnchorWrap:           di.WrapType,
-						AnchorBehindDoc:      di.BehindDoc,
-						AnchorRelativeHeight: di.RelativeHeight,
-						AnchorWrapPolygon:    di.WrapPolygon,
-						AnchorSimplePosUsed:  di.SimplePosUsed,
-						AnchorSimplePosXPt:   di.SimplePosXPt,
-						AnchorSimplePosYPt:   di.SimplePosYPt,
-						LinkURL:              di.HyperlinkRID,
-						LinkAnchor:           di.HyperlinkAnchor,
-						LinkTooltip:          di.HyperlinkTooltip,
-						Props:                rp,
-					})
+					atoms = append(atoms, drawingShapeRun(di, rp))
 					// Done — text-box content is carried by the shape
 					// itself, no separate inline italic dump needed.
 					di.TxbxText = ""
@@ -5259,6 +5212,65 @@ func drainRunsForText(dec *xml.Decoder, start xml.StartElement) string {
 		}
 	}
 	return b.String()
+}
+
+// drawingShapeRun preserves geometry and anchoring for both direct and
+// AlternateContent drawings. A connector can have one zero extent.
+func drawingShapeRun(di drawingInfo, rp RunProps) Run {
+	sh := &VMLShape{
+		Kind:              shapeKindForPrst(di.ShapePrst),
+		WidthPt:           di.WPt,
+		HeightPt:          di.HPt,
+		FillColor:         di.ShapeFill,
+		StrokeColor:       di.ShapeStroke,
+		StrokeWeightPt:    di.ShapeStrokeWeightPt,
+		CustomPath:        di.CustPath,
+		GradientKind:      di.ShapeGradientKind,
+		GradientAngle:     di.ShapeGradientAngle,
+		GradientStops:     di.ShapeGradientStops,
+		Shadow:            di.ShapeShadow,
+		Pattern:           di.ShapePattern,
+		TextBox:           di.TxbxText,
+		TextBoxBlocks:     di.TxbxBlocks,
+		HeadEnd:           di.ShapeHeadEnd,
+		TailEnd:           di.ShapeTailEnd,
+		DashStyle:         di.ShapeDashStyle,
+		CapStyle:          di.ShapeCapStyle,
+		CompoundLn:        di.ShapeCompoundLn,
+		TextAnchor:        di.TextAnchor,
+		TextLeftInsetPt:   di.TextLeftInsetPt,
+		TextTopInsetPt:    di.TextTopInsetPt,
+		TextRightInsetPt:  di.TextRightInsetPt,
+		TextBottomInsetPt: di.TextBottomInsetPt,
+		TextVertical:      di.TextVertical,
+		TextAutoFit:       di.TextAutoFit,
+	}
+	if sh.WidthPt <= 0 && sh.Kind != "line" {
+		sh.WidthPt = 96
+	}
+	if sh.HeightPt <= 0 && sh.Kind != "line" {
+		sh.HeightPt = 48
+	}
+	return Run{
+		VMLShape:             sh,
+		AltText:              di.AltText,
+		ImageAnchored:        di.IsAnchor,
+		AnchorAlignH:         di.PosH.Align,
+		AnchorAlignV:         di.PosV.Align,
+		AnchorOffsetXPt:      di.PosH.OffsetPt(),
+		AnchorOffsetYPt:      di.PosV.OffsetPt(),
+		AnchorWrap:           di.WrapType,
+		AnchorBehindDoc:      di.BehindDoc,
+		AnchorRelativeHeight: di.RelativeHeight,
+		AnchorWrapPolygon:    di.WrapPolygon,
+		AnchorSimplePosUsed:  di.SimplePosUsed,
+		AnchorSimplePosXPt:   di.SimplePosXPt,
+		AnchorSimplePosYPt:   di.SimplePosYPt,
+		LinkURL:              di.HyperlinkRID,
+		LinkAnchor:           di.HyperlinkAnchor,
+		LinkTooltip:          di.HyperlinkTooltip,
+		Props:                rp,
+	}
 }
 
 // drawingInfo captures everything we need from a w:drawing subtree: rId,
@@ -6487,7 +6499,7 @@ func parseLinePropsExt(dec *xml.Decoder, start xml.StartElement, theme Theme) Li
 				if c := scanSolidFillColorTheme(dec, t, theme); c != "" && out.Color == "" {
 					out.Color = c
 				}
-				depth--
+				// scanSolidFillColorTheme consumes both tags. Continue to the arrow ends.
 			case "headEnd":
 				if v := attr(t, "type"); v != "" {
 					out.HeadEnd = v
@@ -7863,12 +7875,16 @@ func decodeTblCellMar(dec *xml.Decoder, start xml.StartElement, m *CellMargins) 
 			switch t.Name.Local {
 			case "top":
 				m.Top = pt
+				m.Set.Top = true
 			case "bottom":
 				m.Bottom = pt
+				m.Set.Bottom = true
 			case "left", "start":
 				m.Left = pt
+				m.Set.Left = true
 			case "right", "end":
 				m.Right = pt
+				m.Set.Right = true
 			}
 			_ = dec.Skip()
 		case xml.EndElement:
@@ -8408,12 +8424,16 @@ func decodeTcMar(dec *xml.Decoder, start xml.StartElement, cell *TableCell) erro
 			switch t.Name.Local {
 			case "top":
 				cell.MarginTopPt = pt
+				cell.MarginSet.Top = true
 			case "bottom":
 				cell.MarginBottomPt = pt
+				cell.MarginSet.Bottom = true
 			case "left", "start":
 				cell.MarginLeftPt = pt
+				cell.MarginSet.Left = true
 			case "right", "end":
 				cell.MarginRightPt = pt
+				cell.MarginSet.Right = true
 			}
 			_ = dec.Skip()
 		case xml.EndElement:

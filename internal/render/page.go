@@ -254,10 +254,10 @@ func (r *renderer) measureParagraph(p docx.Paragraph) float64 {
 		hadAny = false
 	}
 	for _, a := range atoms {
-		if a.anchored && (a.anchorWrap == "square" || a.anchorWrap == "tight") {
+		if a.anchored && (a.anchorWrap == "square" || a.anchorWrap == "tight" || isOffsetPicture(&a)) {
 			anchoredHeight = max(anchoredHeight, a.anchorOffsetYPt+a.height)
 		}
-		if a.kind == atomBookmark || a.anchored && a.anchorWrap != "topAndBottom" {
+		if a.kind == atomBookmark || a.anchored && (a.anchorWrap != "topAndBottom" || isOffsetPicture(&a)) {
 			continue
 		}
 		if a.kind == atomBreak || a.kind == atomPageBreak {
@@ -304,39 +304,9 @@ func (r *renderer) measureTable(t docx.Table) float64 {
 	if cols == 0 {
 		return 0
 	}
+	applyDefaultCellMargins(&t)
 	widths := r.resolveColumnWidths(t, cols)
-	total := 0.0
-	for _, row := range t.Rows {
-		rowH := 0.0
-		col := 0
-		for _, cell := range row.Cells {
-			if col >= len(widths) {
-				break
-			}
-			span := cell.GridSpan
-			if span < 1 {
-				span = 1
-			}
-			w := sumWidths(widths, col, span)
-			if cell.VMerge != "continue" {
-				if ch := r.measureCell(cell, w); ch > rowH {
-					rowH = ch
-				}
-			}
-			col += span
-		}
-		if rowH < r.opts.DefaultFontSize*1.4 {
-			rowH = r.opts.DefaultFontSize * 1.4
-		}
-		if row.HeightTwips > 0 {
-			minH := float64(row.HeightTwips) / 20.0
-			if row.HeightRuleExact || minH > rowH {
-				rowH = minH
-			}
-		}
-		total += rowH
-	}
-	return total
+	return r.populateMergedHeights(&t, widths)
 }
 
 // drawAt runs the block-level drawing pipeline against a transient region
@@ -1308,6 +1278,21 @@ func (r *renderer) ensureRoom(h float64) {
 		return
 	}
 	if r.cursorY+h > r.pageH-r.marB {
+		// applyColumn resets the content rectangle. Keep the current
+		// paragraph's indent when its first line moves to another column.
+		if r.numColumns > 1 {
+			left, width := r.marL, r.contentW
+			r.applyColumn(r.colIdx)
+			indent, delta := left-r.marL, width-r.contentW
+			defer func() {
+				r.marL += indent
+				r.contentW += delta
+				if r.pendingMarker != nil {
+					r.pendingMarker.x += r.marL - left
+				}
+			}()
+			r.floatBand = nil
+		}
 		if r.numColumns > 1 && r.colIdx < int(r.numColumns)-1 {
 			r.colIdx++
 			r.applyColumn(r.colIdx)

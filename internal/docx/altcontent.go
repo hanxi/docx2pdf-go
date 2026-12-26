@@ -143,6 +143,8 @@ func decodeRunAltBranch(dec *xml.Decoder, start xml.StartElement, rp RunProps, d
 				// stretched over the group box or dumped inline.
 				if groupRuns := groupChildRuns(di, rp, doc); len(groupRuns) > 0 {
 					out = append(out, groupRuns...)
+				} else if di.RID == "" && (di.ShapePrst == "straightConnector1" || di.ShapePrst == "line") {
+					out = append(out, drawingShapeRun(di, rp))
 				} else if di.RID != "" {
 					out = append(out, Run{
 						ImageID:              doc.mediaID(di.RID),

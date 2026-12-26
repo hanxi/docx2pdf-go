@@ -170,7 +170,15 @@ func (r *renderer) drawParagraph(p docx.Paragraph) error {
 	// Now place the marker. markerX sits leftIndent − hangPt to the left
 	// of the original margin, which is what Word does even when the
 	// paragraph overrides w:left without touching w:hanging.
-	if p.List != nil && (listMarkerText != "" || listMarkerImg != nil) {
+	if listMarkerText != "" && lvlHangPt == 0 && listIndent == 0 {
+		// A suff="nothing" marker without a hanging column belongs in
+		// the first line and must contribute its width to wrapping.
+		props := listMarkerProps
+		if len(p.Runs) > 0 {
+			props = docx.MergeRunProps(p.Runs[0].Props, props)
+		}
+		p.Runs = append([]docx.Run{{Text: listMarkerText, Props: props}}, p.Runs...)
+	} else if p.List != nil && (listMarkerText != "" || listMarkerImg != nil) {
 		markerX := r.marL + leftIndent - lvlHangPt
 		if markerX < r.marL {
 			markerX = r.marL

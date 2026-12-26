@@ -250,43 +250,42 @@ func applyDefaultCellMargins(t *docx.Table) {
 		// We fold it cell-by-cell so each cell still sees its own
 		// w:tcMar take precedence; absent tcMar but present tblPrEx
 		// → tblPrEx; absent both → tblPr default.
-		rdm := dm
-		if t.Rows[ri].TblPrEx != nil && t.Rows[ri].TblPrEx.HasCellMargins {
-			ex := t.Rows[ri].TblPrEx.CellMargins
-			rdm = CellMargins{
-				Top:    pickMargin(ex.Top, dm.Top),
-				Bottom: pickMargin(ex.Bottom, dm.Bottom),
-				Left:   pickMargin(ex.Left, dm.Left),
-				Right:  pickMargin(ex.Right, dm.Right),
-			}
-		}
-		if rdm.Top == 0 && rdm.Bottom == 0 && rdm.Left == 0 && rdm.Right == 0 {
-			continue
+		var ex docx.CellMargins
+		if row := t.Rows[ri].TblPrEx; row != nil && row.HasCellMargins {
+			ex = row.CellMargins
 		}
 		for ci := range t.Rows[ri].Cells {
 			c := &t.Rows[ri].Cells[ci]
-			if c.MarginTopPt == 0 {
-				c.MarginTopPt = rdm.Top
+			if !c.MarginSet.Top && c.MarginTopPt == 0 {
+				c.MarginTopPt = pickMargin(ex.Top, dm.Top, ex.Set.Top)
+				c.MarginSet.Top = ex.Set.Top || dm.Set.Top
 			}
-			if c.MarginBottomPt == 0 {
-				c.MarginBottomPt = rdm.Bottom
+			if !c.MarginSet.Bottom && c.MarginBottomPt == 0 {
+				c.MarginBottomPt = pickMargin(ex.Bottom, dm.Bottom, ex.Set.Bottom)
+				c.MarginSet.Bottom = ex.Set.Bottom || dm.Set.Bottom
 			}
-			if c.MarginLeftPt == 0 {
-				c.MarginLeftPt = rdm.Left
+			if !c.MarginSet.Left && c.MarginLeftPt == 0 {
+				c.MarginLeftPt = pickMargin(ex.Left, dm.Left, ex.Set.Left)
+				c.MarginSet.Left = ex.Set.Left || dm.Set.Left
 			}
-			if c.MarginRightPt == 0 {
-				c.MarginRightPt = rdm.Right
+			if !c.MarginSet.Right && c.MarginRightPt == 0 {
+				c.MarginRightPt = pickMargin(ex.Right, dm.Right, ex.Set.Right)
+				c.MarginSet.Right = ex.Set.Right || dm.Set.Right
 			}
 		}
 	}
 }
 
-// CellMargins is locally aliased here so applyDefaultCellMargins can
-// build a per-row merged struct without re-importing docx.
-type CellMargins = docx.CellMargins
+func cellPadding(c docx.TableCell) (left, right, top, bottom float64) {
+	left = pickMargin(c.MarginLeftPt, 4, c.MarginSet.Left)
+	right = pickMargin(c.MarginRightPt, 4, c.MarginSet.Right)
+	top = pickMargin(c.MarginTopPt, 4, c.MarginSet.Top)
+	bottom = pickMargin(c.MarginBottomPt, 4, c.MarginSet.Bottom)
+	return
+}
 
-func pickMargin(override, base float64) float64 {
-	if override != 0 {
+func pickMargin(override, base float64, set bool) float64 {
+	if set || override != 0 {
 		return override
 	}
 	return base
@@ -345,6 +344,10 @@ func (r *renderer) drawTable(t docx.Table) error {
 		tblIndent = float64(t.IndentTwips) / 20.0
 	}
 
+	// Legacy Word aligns the first cell's text with the paragraph margin.
+	if t.FloatPos == nil && (t.Alignment == "" || t.Alignment == "left" || t.Alignment == "start") && r.doc != nil && r.doc.Settings.Compat.UseFELayout != nil && *r.doc.Settings.Compat.UseFELayout {
+		tblIndent -= t.DefaultCellMargins.Left
+	}
 	// w:jc on the table (Alignment "center" / "right" / "end") shifts the
 	// whole table inside contentW by the slack between the table's total
 	// width and contentW. We implement it via marL/contentW the same way
@@ -512,7 +515,7 @@ func (r *renderer) drawTable(t docx.Table) error {
 	r.fields.tableCtx = &tableContext{table: &t}
 
 	// Pre-measure all row heights so each restart cell in a vMerge group
-	// can stash the cumulative height onto its MergedHeightPt for vAlign.
+	// can share the height of its continuation rows.
 	r.populateMergedHeights(&t, widths)
 
 	for i, row := range t.Rows {
@@ -659,13 +662,15 @@ func (r *renderer) resolveColumnWidths(t docx.Table, cols int) []float64 {
 		for _, w := range widths {
 			sum += w
 		}
-		// A complete grid with no table width or layout override already
+		// A complete implicit grid or a saved autofit grid close to the column width
 		// describes the intended column sizes. Expanding it to the page or
 		// redistributing it by paragraph length changes wrapping and pagination.
 		// Keep the overflow clamp and minimum word widths in either case.
-		implicitGrid := t.TableWidthType == "" && t.Layout == "" &&
+		preserveGrid := (t.TableWidthType == "" && t.Layout == "") ||
+			(t.TableWidthType == "auto" && t.Layout == "autofit" && sum >= 0.95*r.contentW && sum <= 1.05*r.contentW)
+		resolvedGrid := preserveGrid &&
 			gridUsable && slices.Min(t.ColumnWidthsTwips) > 0
-		autoWidth := !implicitGrid && (t.TableWidthType == "" || t.TableWidthType == "auto")
+		autoWidth := !resolvedGrid && (t.TableWidthType == "" || t.TableWidthType == "auto")
 		// Avoid expanding floating tables or those in narrow cells/columns.
 		expand := autoWidth && t.FloatPos == nil && r.contentW > 216 && sum < r.contentW*0.95
 		if sum > 0 && (sum > r.contentW*1.05 || expand) {
@@ -1067,26 +1072,17 @@ func borderColorWeight(hex string) int {
 	return parse(hex[:2]) + parse(hex[2:4]) + parse(hex[4:])
 }
 
-// populateMergedHeights walks every vMerge="restart" cell and sums the
-// pre-measured row heights of itself plus every continue cell below in
-// the same logical column. The result is stashed on cell.MergedHeightPt
-// so drawRow can use it for vAlign math. We accept that this pre-flight
-// re-runs the layout dry-pass; the cost is bounded by table size and
-// not by content beyond the cells.
-func (r *renderer) populateMergedHeights(t *docx.Table, widths []float64) {
-	if len(t.Rows) == 0 {
-		return
-	}
-	// Pre-measure every row once.
+// populateMergedHeights reserves only the part of a merged cell's
+// content that does not fit in its continuation rows. Work upwards so
+// adjoining merges have already been measured.
+func (r *renderer) populateMergedHeights(t *docx.Table, widths []float64) float64 {
+	totalHeight := 0.0
 	rowHeights := make([]float64, len(t.Rows))
-	for ri := range t.Rows {
-		rowHeights[ri] = r.predictRowHeight(t.Rows[ri], widths)
-	}
 	// Logical column → cell-index map per row.
 	colMap := make([]map[int]int, len(t.Rows))
 	for ri := range t.Rows {
 		colMap[ri] = map[int]int{}
-		col := 0
+		col := max(0, t.Rows[ri].GridBefore)
 		for ci, cell := range t.Rows[ri].Cells {
 			span := cell.GridSpan
 			if span < 1 {
@@ -1096,8 +1092,8 @@ func (r *renderer) populateMergedHeights(t *docx.Table, widths []float64) {
 			col += span
 		}
 	}
-	for ri := range t.Rows {
-		col := 0
+	for ri := len(t.Rows) - 1; ri >= 0; ri-- {
+		col := max(0, t.Rows[ri].GridBefore)
 		for ci := range t.Rows[ri].Cells {
 			cell := &t.Rows[ri].Cells[ci]
 			span := cell.GridSpan
@@ -1105,7 +1101,7 @@ func (r *renderer) populateMergedHeights(t *docx.Table, widths []float64) {
 				span = 1
 			}
 			if cell.VMerge == "restart" {
-				total := rowHeights[ri]
+				total := 0.0
 				for rj := ri + 1; rj < len(t.Rows); rj++ {
 					nextCi, ok := colMap[rj][col]
 					if !ok {
@@ -1116,11 +1112,14 @@ func (r *renderer) populateMergedHeights(t *docx.Table, widths []float64) {
 					}
 					total += rowHeights[rj]
 				}
-				cell.MergedHeightPt = total
+				cell.ContinuationHeightPt = total
 			}
 			col += span
 		}
+		rowHeights[ri] = r.predictRowHeight(t.Rows[ri], widths)
+		totalHeight += rowHeights[ri]
 	}
+	return totalHeight
 }
 
 // resolveVMerge marks each cell that participates in a vertical merge
@@ -1140,7 +1139,7 @@ func (r *renderer) resolveVMerge(t *docx.Table) {
 	colMap := make([]map[int]int, len(t.Rows))
 	for ri := range t.Rows {
 		colMap[ri] = map[int]int{}
-		col := 0
+		col := max(0, t.Rows[ri].GridBefore)
 		for ci, cell := range t.Rows[ri].Cells {
 			span := cell.GridSpan
 			if span < 1 {
@@ -1151,7 +1150,7 @@ func (r *renderer) resolveVMerge(t *docx.Table) {
 		}
 	}
 	for ri := 0; ri+1 < len(t.Rows); ri++ {
-		col := 0
+		col := max(0, t.Rows[ri].GridBefore)
 		for ci := range t.Rows[ri].Cells {
 			cell := &t.Rows[ri].Cells[ci]
 			span := cell.GridSpan
@@ -1217,8 +1216,16 @@ func (r *renderer) predictTableHeight(t docx.Table, widths []float64) float64 {
 // can inject the repeating header BEFORE the row that overflows
 // (otherwise the header lands after the row, mid-page).
 func (r *renderer) predictRowHeight(row docx.TableRow, widths []float64) float64 {
+	h, _ := r.measureRow(row, widths)
+	return h
+}
+
+func (r *renderer) measureRow(row docx.TableRow, widths []float64) (float64, []float64) {
+	if row.Hidden {
+		return 0, nil
+	}
 	cellHeights := make([]float64, len(row.Cells))
-	col := 0
+	col := max(0, row.GridBefore)
 	for i, cell := range row.Cells {
 		if col >= len(widths) {
 			break
@@ -1236,7 +1243,11 @@ func (r *renderer) predictRowHeight(row docx.TableRow, widths []float64) float64
 		col += span
 	}
 	rowH := 0.0
-	for _, h := range cellHeights {
+	for i, h := range cellHeights {
+		// A vertical merge shares the following rows' height.
+		if c := row.Cells[i]; c.VMerge == "restart" {
+			h = max(0, h-c.ContinuationHeightPt)
+		}
 		if h > rowH {
 			rowH = h
 		}
@@ -1267,7 +1278,7 @@ func (r *renderer) predictRowHeight(row docx.TableRow, widths []float64) float64
 			}
 		}
 	}
-	return rowH
+	return rowH, cellHeights
 }
 
 func (r *renderer) drawRow(row docx.TableRow, widths []float64) error {
@@ -1276,67 +1287,7 @@ func (r *renderer) drawRow(row docx.TableRow, widths []float64) error {
 		return nil
 	}
 	rowTop := r.cursorY
-	cellHeights := make([]float64, len(row.Cells))
-	col := 0
-	if row.GridBefore > 0 {
-		col = row.GridBefore
-	}
-	for i, cell := range row.Cells {
-		if col >= len(widths) {
-			break
-		}
-		span := cell.GridSpan
-		if span < 1 {
-			span = 1
-		}
-		w := sumWidths(widths, col, span)
-		if cell.VMerge == "continue" {
-			cellHeights[i] = 0
-		} else {
-			cellHeights[i] = r.measureCell(cell, w)
-		}
-		col += span
-	}
-	rowH := 0.0
-	for _, h := range cellHeights {
-		if h > rowH {
-			rowH = h
-		}
-	}
-	// w:hideMark on every visible cell waives the implicit paragraph-mark
-	// floor — empty rows can then collapse to zero height instead of the
-	// default 1.4 × font-size.
-	allHideMark := len(row.Cells) > 0
-	for _, c := range row.Cells {
-		if !c.HideMark && c.VMerge != "continue" {
-			allHideMark = false
-			break
-		}
-	}
-	if !allHideMark && rowH < r.opts.DefaultFontSize*1.4 {
-		rowH = r.opts.DefaultFontSize * 1.4
-	}
-	// w:trHeight semantics:
-	//   "exact"   → use HeightTwips verbatim (overflow gets clipped below)
-	//   "auto"    → content-driven; HeightTwips is ignored
-	//   "atLeast" or absent → HeightTwips is a floor (this matches Word's
-	//                de-facto behavior — ECMA-376 nominally says "auto" is
-	//                the absent default, but every Office build treats a
-	//                bare w:trHeight as atLeast).
-	if row.HeightTwips > 0 {
-		declared := float64(row.HeightTwips) / 20.0
-		switch {
-		case row.HeightRule == "exact" || row.HeightRuleExact:
-			rowH = declared
-		case row.HeightRule == "auto":
-			// content-driven; ignore the hint
-		default:
-			if declared > rowH {
-				rowH = declared
-			}
-		}
-	}
-
+	rowH, cellHeights := r.measureRow(row, widths)
 	// CantSplit: if the row won't fit on the current page, push it to the
 	// next page intact rather than letting ensureRoom break it mid-row.
 	// ensureRoom is already conservative when noPageBreak is set (header /
@@ -1381,7 +1332,7 @@ func (r *renderer) drawRow(row docx.TableRow, widths []float64) error {
 			}
 		}
 	}
-	col = 0
+	col := 0
 	// w:gridBefore — phantom leading columns. The cells are visually
 	// present (so any tblBorders surface a frame) but carry no content.
 	// w:wBefore — extra leading offset in twips (when gridBefore isn't used).
@@ -1404,7 +1355,7 @@ func (r *renderer) drawRow(row docx.TableRow, widths []float64) error {
 	} else if row.WBeforeTwips > 0 {
 		x += float64(row.WBeforeTwips) / 20.0
 	}
-	const defaultCellPad = 4.0
+
 	for ci, cell := range row.Cells {
 		if col >= len(widths) {
 			break
@@ -1415,23 +1366,7 @@ func (r *renderer) drawRow(row docx.TableRow, widths []float64) error {
 		}
 		w := sumWidths(widths, col, span)
 
-		padL := cell.MarginLeftPt
-		if padL == 0 {
-			padL = defaultCellPad
-		}
-		padR := cell.MarginRightPt
-		if padR == 0 {
-			padR = defaultCellPad
-		}
-		padT := cell.MarginTopPt
-		if padT == 0 {
-			padT = defaultCellPad
-		}
-		padB := cell.MarginBottomPt
-		if padB == 0 {
-			padB = defaultCellPad
-		}
-
+		padL, padR, padT, padB := cellPadding(cell)
 		left, right := x, x+w
 		top, bottom := rowTop, rowTop+rowH
 		if cellSpacingPt > 0 {
@@ -1519,8 +1454,7 @@ func (r *renderer) drawRow(row docx.TableRow, widths []float64) error {
 			// row's bottom edge — multi-line cells in this row would
 			// otherwise overflow when their column happens to be the
 			// tallest.
-			const cellPad = 4.0
-			contentH := cellHeights[ci] - 2*cellPad
+			contentH := cellHeights[ci] - padT - padB
 			if contentH < 0 {
 				contentH = 0
 			}
@@ -1530,8 +1464,8 @@ func (r *renderer) drawRow(row docx.TableRow, widths []float64) error {
 			// pre-flight predictRowHeight pass). Fall back to the
 			// current row's height when the cell isn't in a merge.
 			boxH := rowH
-			if cell.VMerge == "restart" && cell.MergedHeightPt > rowH {
-				boxH = cell.MergedHeightPt
+			if cell.VMerge == "restart" && cell.ContinuationHeightPt > 0 {
+				boxH += cell.ContinuationHeightPt
 			}
 			startY := rowTop + padT
 			switch cell.VAlign {
@@ -1759,9 +1693,9 @@ func sumWidths(ws []float64, start, n int) float64 {
 // cells with footnote refs would queue each note twice (once in measure,
 // once in the real draw) and the page bottom would render duplicates.
 func (r *renderer) measureCell(cell docx.TableCell, width float64) float64 {
-	const cellPad = 4.0
-	h := 2 * cellPad
-	innerW := width - 2*cellPad
+	left, right, top, bottom := cellPadding(cell)
+	h := top + bottom
+	innerW := width - left - right
 	savedLine := r.lineHeight
 	savedFootnotes := r.pendingFootnotes
 	defer func() {
@@ -1798,22 +1732,8 @@ func (r *renderer) measureNestedTable(t docx.Table, outerW float64) float64 {
 	savedContentW := r.contentW
 	r.contentW = outerW
 	defer func() { r.contentW = savedContentW }()
-	cols := 0
-	for _, row := range t.Rows {
-		if len(row.Cells) > cols {
-			cols = len(row.Cells)
-		}
-	}
-	if cols == 0 {
-		return 0
-	}
 	r.resolveHMerge(&t)
-	widths := r.resolveColumnWidths(t, cols)
-	h := 0.0
-	for _, row := range t.Rows {
-		h += r.predictRowHeight(row, widths)
-	}
-	return h
+	return r.measureTable(t)
 }
 
 // measureAtomsHeight is the dry-pass line breaker extracted from
@@ -1849,7 +1769,7 @@ func (r *renderer) measureAtomsHeight(atoms []atom, innerW float64) float64 {
 		hadAny = true
 	}
 	for _, a := range atoms {
-		if a.kind == atomBookmark {
+		if a.kind == atomBookmark || a.anchored && (a.anchorWrap == "none" || a.anchorWrap == "" || isWrappingFloat(&a) || isOffsetPicture(&a)) {
 			continue
 		}
 		if a.kind == atomBreak || a.kind == atomPageBreak {
